@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gestao-fila",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Front Angular servido como static assets; /api/* passa pelo Worker.
+  "assets": {
+    "directory": "../web/dist/web/browser",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true },
+  // Todo dia às 06:00 (Brasília = 09:00 UTC): sincroniza o catálogo com o SIGTAP oficial (SOAP).
+  "triggers": { "crons": ["0 9 * * *"] }
+  // Segredos (wrangler secret put): DATABASE_URL, JWT_SECRET
+}

@@ -1,0 +1,23 @@
+# Dependências e builds
+node_modules/
+dist/
+.angular/
+.wrangler/
+*.tsbuildinfo
+
+# Segredos (nunca versionar)
+.env
+.env.*
+.dev.vars
+*.pem
+
+# Material interno, fora do repositório público
+.claude/
+telas/
+Reunião*.docx
+*Anotações do Gemini*.docx
+
+# Diversos
+*.log
+.DS_Store
+Thumbs.db
