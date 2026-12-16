@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, HostListener, computed, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, HostListener, OnDestroy, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
@@ -6,6 +6,8 @@ import { Subject, debounceTime, distinctUntilChanged, filter, of, switchMap } fr
 import { Api, AuthService, GuiaResumo, PERMS_CONFIG, Permissao, STATUS_LABEL, fmt } from '../core/api';
 import { IconComponent } from '../core/icon.component';
 import { A11yPrefs } from '../core/prefs';
+import { InatividadeService } from '../core/inatividade.service';
+import { AvisoInatividadeComponent } from '../ui/aviso-inatividade.component';
 
 interface ItemMenu { nome: string; link: string; icon: string; perms?: Permissao[]; }
 /** Seções do menu; `perms` ausente = todos; com `perms` basta uma. Mantenha alinhado aos guards de app.routes.ts. */
@@ -30,9 +32,10 @@ const MENU: { secao: string | null; itens: ItemMenu[] }[] = [
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent, FormsModule],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent, FormsModule, AvisoInatividadeComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+  <app-aviso-inatividade />
   <a class="skip-link" href="#conteudo" (click)="pular($event)">Pular para o conteúdo</a>
 
   <header class="top">
@@ -198,10 +201,11 @@ const MENU: { secao: string | null; itens: ItemMenu[] }[] = [
   }
   `],
 })
-export class ShellComponent {
+export class ShellComponent implements OnDestroy {
   private api = inject(Api);
   auth = inject(AuthService);
   prefs = inject(A11yPrefs);
+  private inatividade = inject(InatividadeService);
   private router = inject(Router);
   private conteudo = viewChild.required<ElementRef<HTMLElement>>('conteudo');
   f = fmt;
@@ -220,6 +224,7 @@ export class ShellComponent {
   constructor() {
     // Ao abrir o app com token salvo, atualiza papel e permissões no servidor.
     this.auth.atualizar();
+    this.inatividade.iniciar();
     this.q$.pipe(debounceTime(250), distinctUntilChanged(),
       switchMap((q) => (q.trim().length >= 2 ? this.api.buscarPacientes(q) : of([]))), takeUntilDestroyed(),
     ).subscribe((r) => { this.resultados.set(r.slice(0, 8)); this.ativo.set(-1); });
@@ -254,5 +259,6 @@ export class ShellComponent {
     this.router.navigate(['/busca'], { queryParams: { q: this.q.trim() } });
   }
   @HostListener('document:keydown.escape') esc() { this.menuAberto.set(false); }
-  sair() { this.auth.logout(); this.router.navigate(['/login']); }
+  sair() { this.inatividade.sairAgora(); }
+  ngOnDestroy() { this.inatividade.parar(); }
 }

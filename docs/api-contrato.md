@@ -33,6 +33,57 @@ Regras em `api/src/core/regras.ts`. Prefixo `/api`. Auth: `Authorization: Bearer
 | DELETE | /unidades\|regioes\|prestadores\|especialidades/:id | | `{ok}` (409 se estiver em uso) |
 | PUT | /especialidades/:id | `{nome}` | especialidade |
 
+## Sessão e inatividade
+- O login abre uma **sessão no servidor** (tabela `sessao`). O token carrega `sub` e `sid`.
+- A sessão é validada a cada requisição. Ela cai com:
+  - **inatividade:** parâmetro `sessao_inatividade_min`, padrão 15 min;
+  - **logout;**
+  - **limite absoluto de 8 h.**
+- Resposta 401 com `message`:
+  - `Sessão expirada por inatividade`;
+  - `Sessão encerrada: entre novamente`;
+  - `Sessão expirada: entre novamente`.
+- Logout e queda por inatividade também encerram os QR codes de foto abertos pelo usuário. Tudo é auditado (ação `LOGOUT`).
+
+| Método | Rota | Corpo | Resposta |
+|---|---|---|---|
+| POST | /auth/login | `{login, senha}` | `{token, user:{..., inatividadeMin}}` |
+| GET | /auth/eu | | sessão atual. **Também renova a atividade** (use como "continuar conectado" / keep-alive) |
+| POST | /auth/logout | | `{ok}` (o token deixa de valer na hora) |
+
+## Imagens da guia e foto pelo celular
+- Cada guia tem várias imagens (`guia_anexo`). `GuiaDetalhe.anexos[]` traz `{id, anexoId, descricao, origem: UPLOAD|CELULAR, usuario, criadoEm, mime, tamanho, nome, url (assinada 1h)}`.
+- O arquivo é guardado **original, sem recompressão**:
+  - formatos: JPG, PNG, WEBP ou PDF;
+  - tamanho máximo pelo parâmetro `anexo_max_mb` (padrão 15).
+- **Captura pelo celular:**
+  1. O computador abre uma captura e mostra um QR code com `location.origin + caminho`.
+  2. O celular abre a página pública `/captura/:token` e envia as fotos.
+  3. O computador consulta a captura a cada 2 s e mostra as fotos que chegam.
+- Regras da captura:
+  - o token tem 256 bits; só o hash fica guardado;
+  - vale pelo parâmetro `captura_validade_min` (padrão 15);
+  - aceita até 10 arquivos;
+  - fica aberta uma por usuário.
+- Captura com `guiaId`: as fotos entram direto na guia.
+- Captura sem `guiaId` (guia em cadastro): mande `capturaId` no `POST /guias` e as fotos entram na guia nova.
+
+| Método | Rota | Corpo / form | Resposta |
+|---|---|---|---|
+| POST | /capturas | `{guiaId?}` (`guia.cadastrar` ou `guia.anexar`) | `{id, token, caminho, expiraEm, maxArquivos}` |
+| GET | /capturas/:id | | `{id, guiaId, expiraEm, encerradaEm, ativa, maxArquivos, arquivos[{anexoId, mime, tamanho, nome, criadoEm, url}]}` |
+| DELETE | /capturas/:id | | `{ok}` |
+| GET | /captura/:token | **público** | `{ativa, expiraEm, enviadoPor, guiaNumero, recebidos, restantes, maxMb}` |
+| POST | /captura/:token/arquivo | **público**, multipart `arquivo` | `{ok, recebidos, restantes}` (409 se expirou/encerrou/limite) |
+| POST | /guias/:id/anexos | multipart `arquivo`, `descricao?` (`guia.anexar`/`guia.cadastrar`) | `{id, anexoId}` |
+| DELETE | /guias/:id/anexos/:anexoId | (`guia.anexar`) | `{ok}` |
+| POST | /guias | + campo `capturaId?` | (como antes) |
+
+Parâmetros novos em `/parametros`:
+- `sessao_inatividade_min`: de 5 a 240;
+- `captura_validade_min`: de 5 a 60;
+- `anexo_max_mb`: de 1 a 25.
+
 ## Auditoria
 A tabela `auditoria` só aceita inserção: um trigger bloqueia UPDATE, DELETE e TRUNCATE. Registra:
 - toda criação, alteração e exclusão, com o estado **antes e depois**;

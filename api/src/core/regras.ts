@@ -1,5 +1,6 @@
-import { auditar, Db, exigir, HttpErr, Permissao, pode, Row, Usuario } from './db';
+import { auditar, Db, exigir, HttpErr, json, Permissao, pode, Row, Usuario } from './db';
 import { CredenciaisSigtap, detalharProcedimentoOficial, ProcedimentoOficial, SigtapIndisponivel } from './sigtap-soap';
+import { anexosDaGuia, gravarArquivo, lerConteudo, vincularCaptura } from './captura';
 
 /**
  * Regras do sistema de gestão de fila e regulação (reunião de 28/11/2026).
@@ -70,6 +71,7 @@ export async function login(db: Db, login: unknown, senha: unknown, ip?: string 
 /** Dados da sessão para o front montar menu e botões (o backend confere de novo em cada ação). */
 export const sessao = (u: Usuario) => ({
   nome: u.nome, perfil: u.papel, papel: u.papel, papelNome: u.papelNome, permissoes: u.permissoes, unidadeId: u.unidadeId,
+  inatividadeMin: u.inatividadeMin ?? 15,
 });
 
 // ---------- Cadastros ----------
@@ -335,7 +337,7 @@ export async function consultarAuditoria(db: Db, u: Usuario, f: Record<string, s
      FROM auditoria a ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''}
      ORDER BY a.em DESC, a.id DESC LIMIT ${size} OFFSET ${(page - 1) * size}`, args);
   const total = rows[0]?._total ?? 0;
-  rows.forEach((r) => delete r._total);
+  rows.forEach((r) => { delete r._total; r.antes = json(r.antes); r.depois = json(r.depois); });
   return { items: rows, total, page, size };
 }
 
@@ -347,10 +349,17 @@ export async function lerParametros(db: Db, u: Usuario) {
 export async function salvarParametros(db: Db, u: Usuario, b: Row) {
   exigir(u, 'parametro.gerenciar');
   const antes = await parametros(db);
-  for (const k of ['alerta_analise_dias', 'alerta_pendencia_dias', 'alerta_regulador_dias']) {
+  // [chave, mínimo, máximo]
+  const LIMITES: [string, number, number][] = [
+    ['alerta_analise_dias', 1, 365], ['alerta_pendencia_dias', 1, 365], ['alerta_regulador_dias', 1, 365],
+    ['sessao_inatividade_min', 5, 240],   // segurança: sessão cai após N minutos sem uso
+    ['captura_validade_min', 5, 60],      // validade do QR code de foto pelo celular
+    ['anexo_max_mb', 1, 25],              // tamanho máximo de cada imagem
+  ];
+  for (const [k, min, max] of LIMITES) {
     if (b[k] === undefined) continue;
     const n = int(b[k]);
-    if (!n || n < 1) throw new HttpErr(400, `Valor inválido: ${k}`);
+    if (!n || n < min || n > max) throw new HttpErr(400, `Valor inválido para ${k}: use de ${min} a ${max}`);
     await db.query(`UPDATE parametro SET valor = $2 WHERE chave = $1`, [k, String(n)]);
   }
   if (b.corte_acervo !== undefined) {
@@ -679,6 +688,7 @@ export async function detalhe(db: Db, u: Usuario, id: string, segredo: string) {
   g.historico = historico;
   g.links = links;
   if (g.anexoUrl?.startsWith('anexo:')) g.anexoUrl = await urlAssinada(segredo, g.anexoUrl.slice(6));
+  g.anexos = await anexosDaGuia(db, id, segredo); // todas as imagens (upload + celular)
   await auditar(db, u, 'VISUALIZAR', 'guia', id, `Abriu a guia ${g.numero} (${g.pacienteNome})`);
   return g;
 }
@@ -733,11 +743,9 @@ export async function criarGuia(db: Db, u: Usuario, body: Record<string, string>
        ORDER BY data_entrada, criado_em LIMIT 1 FOR UPDATE`, [pac.id, procedimentoId]);
     const dataEntrada = orig && orig.entrada < entradaInformada ? orig.entrada : entradaInformada;
     let anexoUrl: string | null = null;
+    let anexoId: string | null = null;
     if (anexo) {
-      const ext = MIMES[anexo.mime];
-      if (!ext) throw new HttpErr(400, 'Anexo deve ser PNG, JPG, WEBP ou PDF');
-      const anexoId = `${crypto.randomUUID()}.${ext}`;
-      await tx.query(`INSERT INTO anexo (id, mime, dados) VALUES ($1, $2, $3)`, [anexoId, anexo.mime, anexo.dados]);
+      anexoId = await gravarArquivo(tx, anexo, null); // valida formato/tamanho e grava em partes
       anexoUrl = `anexo:${anexoId}`;
     }
     const [g] = await tx.query(
@@ -750,10 +758,16 @@ export async function criarGuia(db: Db, u: Usuario, body: Record<string, string>
       [pac.id, int(body.unidadeId), procedimentoId, int(body.prestadorId) ?? null, cid, body.dataSolicitacao, dataEntrada,
         corte ?? '2026-12-01', orig?.id ?? null, txt(body.medico), txt(body.caixa), anexoUrl]);
     for (const l of links) await tx.query(`INSERT INTO guia_link (guia_id, url, descricao) VALUES ($1, $2, $3)`, [g.id, l.url, l.descricao]);
+    if (anexoId) {
+      await tx.query(`INSERT INTO guia_anexo (guia_id, anexo_id, descricao, origem, usuario) VALUES ($1, $2, 'Guia digitalizada', 'UPLOAD', $3)`,
+        [g.id, anexoId, u.nome]);
+    }
+    // Fotos tiradas pelo celular (QR code) durante o cadastro entram na guia nova.
+    const fotosCelular = body.capturaId ? await vincularCaptura(tx, u, body.capturaId, g.id) : 0;
     await tx.query(`INSERT INTO guia_historico (guia_id, status, usuario, observacao) VALUES ($1, 'AGUARDANDO_ANALISE', $2, $3)`,
       [g.id, u.nome, orig ? `Guia digitalizada (duplicidade: mantida a entrada de ${dataEntrada})` : 'Guia digitalizada']);
     await auditar(tx, u, 'CRIAR', 'guia', g.id, `Digitalizou guia de ${body.nome.trim()}${orig ? ' (duplicidade)' : ''}`, undefined,
-      { pacienteId: pac.id, procedimentoId, unidadeId: int(body.unidadeId), cid, dataEntrada, links: links.length, anexo: !!anexo });
+      { pacienteId: pac.id, procedimentoId, unidadeId: int(body.unidadeId), cid, dataEntrada, links: links.length, anexo: !!anexo, fotosCelular });
     return { id: g.id as string, duplicada: !!orig, dataEntrada: g.dataEntrada as string };
   });
 }
@@ -985,7 +999,7 @@ export async function lerAnexo(db: Db, segredo: string, assinatura: string, anex
   if (!exp || !sig || Number(exp) < Date.now() / 1000 || sig !== (await hmac(segredo, `${exp}/${anexoId}`))) {
     throw new HttpErr(403, 'Link expirado');
   }
-  const [a] = await db.query<{ mime: string; dados: Uint8Array }>(`SELECT mime, dados FROM anexo WHERE id = $1`, [anexoId]);
+  const a = await lerConteudo(db, anexoId); // remonta arquivos gravados em partes
   if (!a) throw new HttpErr(404, 'Anexo não encontrado');
   return a;
 }

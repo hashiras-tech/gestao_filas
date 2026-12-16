@@ -1,4 +1,4 @@
-import { HttpClient, HttpInterceptorFn, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpEvent, HttpInterceptorFn, HttpParams } from '@angular/common/http';
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { catchError, Observable, tap, throwError } from 'rxjs';
@@ -72,7 +72,10 @@ export interface RegistroAuditoria {
   entidade: string | null; entidadeId: string | number | null; resumo: string | null;
   antes: Record<string, unknown> | null; depois: Record<string, unknown> | null; ip: string | null;
 }
-export interface Parametros { alerta_analise_dias: string; alerta_pendencia_dias: string; alerta_regulador_dias: string; corte_acervo: string; }
+export interface Parametros {
+  alerta_analise_dias: string; alerta_pendencia_dias: string; alerta_regulador_dias: string; corte_acervo: string;
+  sessao_inatividade_min?: string; captura_validade_min?: string; anexo_max_mb?: string;
+}
 export interface Sigtap {
   codigo: string; nome: string; valor: number; valorAmbulatorial: number; valorHospitalar: number;
   instrumentos: string[]; competencia: string; grupo: string; subgrupo: string; noCatalogo: boolean;
@@ -111,9 +114,37 @@ export interface Historico {
 }
 export interface Link { id: number | string; url: string; descricao: string | null; criadoEm: string; }
 
+export interface Anexo {
+  id: number | string; anexoId: number | string; descricao: string | null; origem: 'UPLOAD' | 'CELULAR' | string; usuario: string | null;
+  criadoEm: string; mime: string; tamanho: number; nome: string | null; url: string;
+}
+/** Um campo lido pela IA, já normalizado e validado pelo backend (ver docs/ia-contrato.md). */
+export interface CampoSugerido {
+  valor: string | null; confianca: number | null; valido: boolean; motivo?: string | null;
+  /** id no cadastro (unidadeSolicitante, procedimento, codigoSigtap) */ id?: number | string | null;
+  /** nome oficial (cid) */ nome?: string | null;
+}
+export type ChaveSugestao = 'pacienteNome' | 'cpf' | 'cns' | 'nascimento' | 'nomeMae' | 'telefone' | 'unidadeSolicitante' | 'procedimento'
+  | 'codigoSigtap' | 'cid' | 'dataSolicitacao' | 'medico' | 'crm' | 'observacoes';
+export type SugestaoIa = Partial<Record<ChaveSugestao, CampoSugerido>> & { pacienteExistente?: { id: string; nome: string } | null };
+export interface LeituraIa {
+  id: number | string; status: 'PENDENTE' | 'ENVIADA' | 'CONCLUIDA' | 'ERRO'; erro: string | null; modelo: string | null; sugestao: SugestaoIa | null;
+}
+export interface ArquivoCaptura {
+  anexoId: number | string; mime: string; tamanho: number; nome: string | null; criadoEm: string; url: string; leituraIa?: LeituraIa | null;
+}
+export interface CapturaNova { id: string; token: string; caminho: string; expiraEm: string; maxArquivos: number; }
+export interface Captura {
+  id: string; guiaId: string | null; expiraEm: string; encerradaEm: string | null; ativa: boolean; maxArquivos: number; arquivos: ArquivoCaptura[];
+}
+export interface CapturaPublica {
+  ativa: boolean; expiraEm: string; enviadoPor: string; guiaNumero: string | null; recebidos: number; restantes: number; maxMb: number;
+}
+
 export interface GuiaDetalhe extends GuiaResumo {
   medico: string | null; dataSolicitacao: string; anexoUrl: string | null; duplicadaDe: string | null; especialidade: string;
   cidNome: string | null; reguladoEm: string | null; prestadorId: number | null; historico: Historico[]; links: Link[];
+  anexos?: Anexo[];
 }
 
 export interface Page<T> { items: T[]; total: number; page: number; size: number; }
@@ -171,6 +202,7 @@ export function erroApi(e: unknown, padrao = 'Não foi possível concluir a oper
 }
 
 export interface UsuarioLogado {
+  inatividadeMin?: number;
   nome: string; papel: string; papelNome: string; perfil?: string; permissoes: string[]; unidadeId: number | null;
 }
 
@@ -210,6 +242,17 @@ export class AuthService {
     if (!this.token) return;
     this.http.get<UsuarioLogado>('/api/auth/eu').subscribe({ next: (u) => this.guardar(u), error: () => { /* 401: interceptor */ } });
   }
+  /** Encerra a sessão no servidor (best effort) e depois limpa a sessão local. */
+  sair(): Promise<void> {
+    const t = this.token;
+    return new Promise((ok) => {
+      if (!t) { this.logout(); ok(); return; }
+      this.http.post('/api/auth/logout', {}).subscribe({
+        next: () => { this.logout(); ok(); },
+        error: () => { this.logout(); ok(); },
+      });
+    });
+  }
   logout() {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
@@ -217,16 +260,23 @@ export class AuthService {
   }
 }
 
+/** Último contato bem-sucedido com o servidor (renova a sessão lá). Usado pelo keep-alive. */
+export const sessaoInfo = { ultimoContato: Date.now() };
+
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(AuthService);
   const router = inject(Router);
+  // Rotas públicas da captura pelo celular (`/api/captura/...`, sem "s"): sem token e sem redirecionar.
+  if (/\/api\/captura\//.test(req.url)) return next(req);
   const t = auth.token;
   const r = t ? req.clone({ setHeaders: { Authorization: `Bearer ${t}` } }) : req;
   return next(r).pipe(
+    tap({ next: (ev) => { if (t && (ev as { type?: number }).type === 4) sessaoInfo.ultimoContato = Date.now(); } }),
     catchError((e) => {
-      if (e.status === 401 && !req.url.endsWith('/login')) {
+      if (e.status === 401 && !req.url.endsWith('/login') && !req.url.endsWith('/auth/logout')) {
+        const inativo = erroApi(e, '') === 'Sessão expirada por inatividade';
         auth.logout();
-        router.navigate(['/login']);
+        router.navigate(['/login'], { queryParams: { motivo: inativo ? 'inatividade' : 'sessao' } });
       }
       return throwError(() => e);
     }),
@@ -309,6 +359,27 @@ export class Api {
   auditoria(f: Record<string, unknown>) { return this.http.get<Page<RegistroAuditoria>>('/api/auditoria', { params: params(f) }); }
   parametros() { return this.http.get<Parametros>('/api/parametros'); }
   salvarParametros(p: Parametros) { return this.http.put<Parametros>('/api/parametros', p); }
+
+  // ---- Imagens da guia e captura pelo celular ----
+  enviarAnexo(guiaId: string, arquivo: File, descricao?: string): Observable<HttpEvent<{ id: string; anexoId: string }>> {
+    const fd = new FormData();
+    fd.append('arquivo', arquivo, arquivo.name);
+    if (descricao) fd.append('descricao', descricao);
+    return this.http.post<{ id: string; anexoId: string }>(`/api/guias/${guiaId}/anexos`, fd, { reportProgress: true, observe: 'events' });
+  }
+  removerAnexo(guiaId: string, anexoId: number | string) { return this.http.delete<{ ok: boolean }>(`/api/guias/${guiaId}/anexos/${anexoId}`); }
+  criarCaptura(guiaId?: string) { return this.http.post<CapturaNova>('/api/capturas', guiaId ? { guiaId } : {}); }
+  captura(id: string) { return this.http.get<Captura>(`/api/capturas/${id}`); }
+  /** Pede (de novo) a leitura de um anexo pela IA local. */
+  pedirLeitura(anexoId: number | string) { return this.http.post<LeituraIa>('/api/leituras', { anexoId }); }
+  encerrarCaptura(id: string) { return this.http.delete<{ ok: boolean }>(`/api/capturas/${id}`); }
+  capturaPublica(token: string) { return this.http.get<CapturaPublica>(`/api/captura/${encodeURIComponent(token)}`); }
+  enviarCapturaPublica(token: string, arquivo: File): Observable<HttpEvent<{ ok: boolean; recebidos: number; restantes: number }>> {
+    const fd = new FormData();
+    fd.append('arquivo', arquivo, arquivo.name);
+    return this.http.post<{ ok: boolean; recebidos: number; restantes: number }>(`/api/captura/${encodeURIComponent(token)}/arquivo`, fd,
+      { reportProgress: true, observe: 'events' });
+  }
 }
 
 export interface Orcamento { tetoMac: number; atencaoEspecializada: number; faec: number; comprometido: number; }
@@ -326,6 +397,10 @@ export function cid(c: string | null | undefined): string {
   if (!c) return '—';
   const s = c.replace('.', '').toUpperCase();
   return s.length > 3 ? `${s.slice(0, 3)}.${s.slice(3)}` : s;
+}
+
+export function mb(bytes: number): string {
+  return ((bytes || 0) / (1024 * 1024)).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' MB';
 }
 
 export const fmt = {

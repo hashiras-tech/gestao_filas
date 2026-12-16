@@ -75,7 +75,20 @@ Regras da fila:
 - Em duplicidade (mesmo paciente e procedimento), a guia nova herda a data da primeira entrada.
 - Toda classificação fica no histórico com o nome do regulador e a justificativa.
 
+## Foto pelo celular e sessão
+- **Foto pelo celular:**
+  - Na guia, o botão "Tirar foto pelo celular" mostra um QR code. O celular abre `/captura/<token>`, fotografa com a câmera traseira e envia o arquivo original, sem recompressão. As fotos aparecem no computador em segundos.
+  - O link é de uso único: expira em 15 min e só o hash do token é guardado.
+  - Logout e inatividade encerram o QR.
+- **Imagens:** ficam no banco em partes de 256 KB (tabela `anexo_parte`). Cada guia pode ter várias.
+- **Sessão:** controlada no servidor (tabela `sessao`). Cai depois de N minutos sem uso (parâmetro, padrão 15) ou no logout. O front avisa 60 s antes e sincroniza entre abas.
+
 ## Banco no Supabase (versão no ar)
+O Worker acessa o banco pelo **Hyperdrive**, o proxy de banco da Cloudflare, com cache desligado (binding `HYPERDRIVE` em `wrangler.jsonc`).
+- **Por que o Hyperdrive:** pela conexão TLS direta do Worker com o pooler, a gravação de arquivos binários derrubava a conexão (`CONNECTION_CLOSED`).
+- **Dev local:** usa `DATABASE_URL` do `.dev.vars`.
+- **Se a senha do banco mudar:** atualize também o Hyperdrive, com `npx wrangler hyperdrive update <id> --connection-string=...`.
+
 As migrations são aplicadas com `DATABASE_URL=... npm run db:sql -- ../db/migrations/<arquivo>.sql`.
 Registre cada uma em `schema_migrations` para a API NestJS não reaplicar.
 O Worker usa os segredos `DATABASE_URL` (pooler, porta 6543) e `JWT_SECRET`. Para publicar: `cd worker && npm run deploy`.

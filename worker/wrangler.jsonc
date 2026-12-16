@@ -11,7 +11,14 @@
     "run_worker_first": ["/api/*"]
   },
   "observability": { "enabled": true },
+  // Hyperdrive (proxy de banco da Cloudflare, plano free) na frente do Supabase. Com cache DESLIGADO
+  // (permissões, sessões e fila precisam de leitura sempre atual). Resolve a queda de conexão (CONNECTION_CLOSED)
+  // que o socket direto sofria ao gravar arquivos binários (fotos).
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "0c6950ac2d8749b28d7d74b0c4e4b796" }],
   // Todo dia às 06:00 (Brasília = 09:00 UTC): sincroniza o catálogo com o SIGTAP oficial (SOAP).
-  "triggers": { "crons": ["0 9 * * *"] }
+  // A cada 5 min: reenvia à IA local as leituras de guia pendentes.
+  "triggers": { "crons": ["0 9 * * *", "*/5 * * * *"] },
+  // URL pública (links de imagem e de retorno enviados à IA). Segredos opcionais: IA_URL, IA_TOKEN.
+  "vars": { "PUBLIC_URL": "https://gestao-fila.saxnovaesgomes.workers.dev" }
   // Segredos (wrangler secret put): DATABASE_URL, JWT_SECRET
 }

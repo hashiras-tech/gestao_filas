@@ -4,6 +4,7 @@ import { ShellComponent } from './layout/shell.component';
 
 export const routes: Routes = [
   { path: 'login', loadComponent: () => import('./pages/login.component').then((m) => m.LoginComponent) },
+  { path: 'captura/:token', loadComponent: () => import('./pages/captura.component').then((m) => m.CapturaComponent) },
   {
     path: '',
     component: ShellComponent,

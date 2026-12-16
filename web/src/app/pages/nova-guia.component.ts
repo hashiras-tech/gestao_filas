@@ -1,10 +1,11 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, OnDestroy, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Subject, debounceTime, of, switchMap } from 'rxjs';
-import { Api, Cid, Meta, cid as fmtCid, erroApi, fmt } from '../core/api';
+import { Api, ArquivoCaptura, CampoSugerido, Cid, Meta, SugestaoIa, cid as fmtCid, erroApi, fmt, mb } from '../core/api';
 import { IconComponent } from '../core/icon.component';
+import { CapturaCelularComponent, CapturaConcluida, LeituraConcluida } from '../ui/captura-celular.component';
 
 export function cpfValido(c: string): boolean {
   c = (c || '').replace(/\D/g, '');
@@ -46,10 +47,36 @@ const ETAPAS = ['Lendo o documento', 'Reconhecendo o texto (OCR)', 'Identificand
 type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'unidadeId' | 'especialidadeId' | 'procedimentoId'
   | 'cid' | 'dataSolicitacao' | 'medico';
 
+/** Marca de um campo preenchido pela IA: confiança em % (ou null) e se pede atenção (confiança < 70% ou valor inválido). */
+interface MarcaIa { conf: number | null; atencao: boolean; }
+
+const mascaraCpf = (d: string) => d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : d;
+const mascaraTel = (d: string) => d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`
+  : d.length === 10 ? `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}` : d;
+
+/** Selo "IA" com a confiança, ao lado do rótulo do campo. */
+@Component({
+  selector: 'app-selo-ia',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<span class="chip" [class.atencao]="m.atencao" [title]="texto()"><span aria-hidden="true">✦ IA{{ m.conf != null ? ' ' + m.conf + '%' : '' }}</span><span class="sr-only">({{ texto() }})</span></span>`,
+  styles: [`
+  :host { display: inline; }
+  .chip { display: inline-block; margin-left: 4px; font-size: .72rem; font-weight: 700; color: var(--accent-ink); background: var(--accent-soft); border-radius: 999px; padding: 1px 8px; }
+  .chip.atencao { color: var(--warning); background: var(--warning-soft); }
+  `],
+})
+export class SeloIaComponent {
+  @Input({ required: true }) m!: MarcaIa;
+  texto() {
+    return `Preenchido pela IA${this.m.conf != null ? `, confiança ${this.m.conf}%` : ''}${this.m.atencao ? ', confira com atenção' : ''}`;
+  }
+}
+
 @Component({
   selector: 'app-nova-guia',
   standalone: true,
-  imports: [FormsModule, IconComponent],
+  imports: [FormsModule, IconComponent, CapturaCelularComponent, SeloIaComponent],
   changeDetection: ChangeDetectionStrategy.Default,
   template: `
   <div class="page">
@@ -76,7 +103,7 @@ type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'u
             <app-icon name="download" [size]="28" />
           }
           <span class="drop-t"><b>{{ file ? file.name : 'Envie a guia digitalizada' }}</b>
-            <small>{{ file ? 'Toque para trocar o arquivo' : 'Arraste aqui ou toque para escolher · imagem ou PDF até 10 MB' }}</small></span>
+            <small>{{ file ? 'Toque para trocar o arquivo' : 'Arraste aqui ou toque para escolher · JPG, PNG, WEBP ou PDF' }}</small></span>
         </label>
 
         <div class="ia-side">
@@ -98,15 +125,16 @@ type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'u
           <p class="nota">Simulação para apresentação: os dados preenchidos são fictícios, não lidos do arquivo.</p>
         </div>
       </div>
-      <p class="sr-only" aria-live="polite">{{ anuncio() }}</p>
     }
   </section>
+  <p class="sr-only" aria-live="polite">{{ anuncio() }}</p>
 
-  @if (iaCampos().size) {
-    <div class="banner" role="status">
+  @if (iaCampos().size || iaDicas().size) {
+    <div class="banner" [class.banner-atencao]="nAtencao()">
       <app-icon name="info" [size]="20" />
-      <span><b>{{ iaCampos().size }} campos preenchidos pela IA.</b> Os campos marcados com ✦ precisam ser conferidos com a guia antes de salvar.</span>
-      <button type="button" class="btn ghost" (click)="desfazer()">Desfazer preenchimento</button>
+      <span><b>Campos preenchidos pela IA a partir da foto — confira antes de salvar.</b>
+        {{ iaCampos().size }} {{ iaCampos().size === 1 ? 'campo preenchido' : 'campos preenchidos' }}@if (nAtencao()) {; <b>{{ nAtencao() }} {{ nAtencao() === 1 ? 'precisa' : 'precisam' }} de atenção</b> (em amarelo)}.</span>
+      @if (iaCampos().size) { <button type="button" class="btn ghost" (click)="desfazer()">Desfazer preenchimento da IA</button> }
     </div>
   }
 
@@ -115,53 +143,62 @@ type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'u
       <h2 class="card-title">Paciente</h2>
       <p class="card-sub">Digite o CPF ou CNS: se a paciente já existir, os dados são preenchidos.</p>
       <div class="form-grid">
-        <label class="field" [class.ia]="ia('cpf')">CPF * @if (ia('cpf')) { <span class="chip">✦ IA {{ conf('cpf') }}%</span> }
+        <label class="field" [class.ia]="ia('cpf')" [class.ia-atencao]="atencao('cpf')">CPF * @if (marca('cpf'); as m) { <app-selo-ia [m]="m" /> }
           <input name="cpf" [(ngModel)]="p.cpf" (ngModelChange)="tocar('cpf')" (blur)="buscarDoc(p.cpf)" required maxlength="14" inputmode="numeric" placeholder="000.000.000-00"
-            [attr.aria-invalid]="!!p.cpf && !cpfOk()" aria-describedby="cpf-erro" />
+            [attr.aria-invalid]="!!p.cpf && !cpfOk()" [attr.aria-describedby]="desc('cpf', 'cpf-erro')" />
           <small id="cpf-erro" class="erro" aria-live="polite">{{ p.cpf && !cpfOk() ? 'CPF inválido' : '' }}</small>
+          @if (dica('cpf')) { <small id="ia-cpf" class="ia-dica">{{ dica('cpf') }}</small> }
         </label>
-        <label class="field" [class.ia]="ia('cns')">CNS (Cartão SUS) @if (ia('cns')) { <span class="chip">✦ IA {{ conf('cns') }}%</span> }
-          <input name="cns" [(ngModel)]="p.cns" (ngModelChange)="tocar('cns')" (blur)="buscarDoc(p.cns)" maxlength="15" inputmode="numeric" /></label>
-        <label class="field span2" [class.ia]="ia('nome')">Nome completo * @if (ia('nome')) { <span class="chip">✦ IA {{ conf('nome') }}%</span> }
-          <input name="nome" [(ngModel)]="p.nome" (ngModelChange)="tocar('nome')" required /></label>
-        <label class="field" [class.ia]="ia('nascimento')">Data de nascimento * @if (ia('nascimento')) { <span class="chip">✦ IA {{ conf('nascimento') }}%</span> }
-          <input name="nasc" type="date" [(ngModel)]="p.nascimento" (ngModelChange)="tocar('nascimento')" required /></label>
-        <label class="field" [class.ia]="ia('telefone')">Telefone @if (ia('telefone')) { <span class="chip">✦ IA {{ conf('telefone') }}%</span> }
-          <input name="tel" [(ngModel)]="p.telefone" (ngModelChange)="tocar('telefone')" placeholder="(31) 9...." /></label>
-        <label class="field span2" [class.ia]="ia('nomeMae')">Nome da mãe @if (ia('nomeMae')) { <span class="chip">✦ IA {{ conf('nomeMae') }}%</span> }
-          <input name="mae" [(ngModel)]="p.nomeMae" (ngModelChange)="tocar('nomeMae')" /></label>
+        <label class="field" [class.ia]="ia('cns')" [class.ia-atencao]="atencao('cns')">CNS (Cartão SUS) @if (marca('cns'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="cns" [(ngModel)]="p.cns" (ngModelChange)="tocar('cns')" (blur)="buscarDoc(p.cns)" maxlength="15" inputmode="numeric" [attr.aria-describedby]="desc('cns')" />
+          @if (dica('cns')) { <small id="ia-cns" class="ia-dica">{{ dica('cns') }}</small> }</label>
+        <label class="field span2" [class.ia]="ia('nome')" [class.ia-atencao]="atencao('nome')">Nome completo * @if (marca('nome'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="nome" [(ngModel)]="p.nome" (ngModelChange)="tocar('nome')" required [attr.aria-describedby]="desc('nome')" />
+          @if (dica('nome')) { <small id="ia-nome" class="ia-dica">{{ dica('nome') }}</small> }</label>
+        <label class="field" [class.ia]="ia('nascimento')" [class.ia-atencao]="atencao('nascimento')">Data de nascimento * @if (marca('nascimento'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="nasc" type="date" [(ngModel)]="p.nascimento" (ngModelChange)="tocar('nascimento')" required [attr.aria-describedby]="desc('nascimento')" />
+          @if (dica('nascimento')) { <small id="ia-nascimento" class="ia-dica">{{ dica('nascimento') }}</small> }</label>
+        <label class="field" [class.ia]="ia('telefone')" [class.ia-atencao]="atencao('telefone')">Telefone @if (marca('telefone'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="tel" [(ngModel)]="p.telefone" (ngModelChange)="tocar('telefone')" placeholder="(31) 9...." [attr.aria-describedby]="desc('telefone')" />
+          @if (dica('telefone')) { <small id="ia-telefone" class="ia-dica">{{ dica('telefone') }}</small> }</label>
+        <label class="field span2" [class.ia]="ia('nomeMae')" [class.ia-atencao]="atencao('nomeMae')">Nome da mãe @if (marca('nomeMae'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="mae" [(ngModel)]="p.nomeMae" (ngModelChange)="tocar('nomeMae')" [attr.aria-describedby]="desc('nomeMae')" />
+          @if (dica('nomeMae')) { <small id="ia-nomeMae" class="ia-dica">{{ dica('nomeMae') }}</small> }</label>
       </div>
-      @if (pacienteExistente()) { <p class="ok" role="status">Paciente já cadastrada — dados preenchidos.</p> }
+      @if (pacienteExistente()) { <p class="ok" role="status">Paciente já cadastrado: {{ pacienteExistente() }} — dados do cadastro preenchidos.</p> }
     </section>
 
     <section class="card">
       <h2 class="card-title">Guia</h2>
       <div class="form-grid">
-        <label class="field span2" [class.ia]="ia('unidadeId')">Unidade de origem * @if (ia('unidadeId')) { <span class="chip">✦ IA {{ conf('unidadeId') }}%</span> }
-          <select name="unidade" [(ngModel)]="g.unidadeId" (ngModelChange)="tocar('unidadeId')" required>
+        <label class="field span2" [class.ia]="ia('unidadeId')" [class.ia-atencao]="atencao('unidadeId')">Unidade de origem * @if (marca('unidadeId'); as m) { <app-selo-ia [m]="m" /> }
+          <select name="unidade" [(ngModel)]="g.unidadeId" (ngModelChange)="tocar('unidadeId')" required [attr.aria-describedby]="desc('unidadeId')">
             <option value="">Selecione</option>
             @for (u of meta()?.unidades; track u.id) { <option [value]="u.id">{{ u.nome }}</option> }
           </select>
+          @if (dica('unidadeId')) { <small id="ia-unidadeId" class="ia-dica">{{ dica('unidadeId') }}</small> }
         </label>
-        <label class="field" [class.ia]="ia('especialidadeId')">Especialidade @if (ia('especialidadeId')) { <span class="chip">✦ IA {{ conf('especialidadeId') }}%</span> }
+        <label class="field" [class.ia]="ia('especialidadeId')">Especialidade @if (marca('especialidadeId'); as m) { <app-selo-ia [m]="m" /> }
           <select name="esp" [(ngModel)]="especialidadeId" (ngModelChange)="tocar('especialidadeId')">
             <option value="">Todas</option>
             @for (e of meta()?.especialidades; track e.id) { <option [value]="e.id">{{ e.nome }}</option> }
           </select>
         </label>
-        <label class="field" [class.ia]="ia('procedimentoId')">Procedimento * @if (ia('procedimentoId')) { <span class="chip">✦ IA {{ conf('procedimentoId') }}%</span> }
-          <select name="proc" [(ngModel)]="g.procedimentoId" (ngModelChange)="tocar('procedimentoId')" required>
+        <label class="field" [class.ia]="ia('procedimentoId')" [class.ia-atencao]="atencao('procedimentoId')">Procedimento * @if (marca('procedimentoId'); as m) { <app-selo-ia [m]="m" /> }
+          <select name="proc" [(ngModel)]="g.procedimentoId" (ngModelChange)="tocar('procedimentoId')" required [attr.aria-describedby]="desc('procedimentoId')">
             <option value="">Selecione</option>
             @for (pr of procedimentos(); track pr.id) { <option [value]="pr.id">{{ pr.nome }}</option> }
           </select>
+          @if (dica('procedimentoId')) { <small id="ia-procedimentoId" class="ia-dica">{{ dica('procedimentoId') }}</small> }
         </label>
-        <div class="field span2 cid-box" [class.ia]="ia('cid')">
-          <label for="cid-in">CID-10 @if (ia('cid')) { <span class="chip">✦ IA {{ conf('cid') }}%</span> }</label>
+        <div class="field span2 cid-box" [class.ia]="ia('cid')" [class.ia-atencao]="atencao('cid')">
+          <label for="cid-in">CID-10 @if (marca('cid'); as m) { <app-selo-ia [m]="m" /> }</label>
           <input id="cid-in" name="cid" autocomplete="off" [(ngModel)]="cidTexto" (ngModelChange)="digitarCid($event)"
                  placeholder="Código ou nome, ex.: H25 ou catarata" role="combobox" aria-autocomplete="list" aria-controls="cid-lista"
                  [attr.aria-expanded]="cidAberto() && cids().length > 0" [attr.aria-activedescendant]="cidAtivo() >= 0 ? 'cid-op-' + cidAtivo() : null"
-                 (keydown)="teclaCid($event)" (focus)="cidAberto.set(true)" (blur)="fecharCid()" aria-describedby="cid-dica" />
+                 (keydown)="teclaCid($event)" (focus)="cidAberto.set(true)" (blur)="fecharCid()" [attr.aria-describedby]="desc('cid', 'cid-dica')" />
           <small id="cid-dica" class="muted">{{ g.procedimentoId ? 'Compatíveis com o procedimento aparecem primeiro.' : 'Escolha o procedimento para ver os CIDs compatíveis primeiro.' }}</small>
+          @if (dica('cid')) { <small id="ia-cid" class="ia-dica">{{ dica('cid') }}</small> }
           @if (cidAberto() && cids().length) {
             <ul class="cid-drop" id="cid-lista" role="listbox" aria-label="CIDs encontrados">
               @for (c of cids(); track c.codigo; let i = $index) {
@@ -179,22 +216,47 @@ type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'u
             @for (pr of meta()?.prestadores; track pr.id) { <option [value]="pr.id">{{ pr.nome }}</option> }
           </select>
         </label>
-        <label class="field" [class.ia]="ia('dataSolicitacao')">Data da solicitação * @if (ia('dataSolicitacao')) { <span class="chip">✦ IA {{ conf('dataSolicitacao') }}%</span> }
-          <input name="dsol" type="date" [(ngModel)]="g.dataSolicitacao" (ngModelChange)="tocar('dataSolicitacao')" required /></label>
-        <label class="field" [class.ia]="ia('medico')">Médico solicitante @if (ia('medico')) { <span class="chip">✦ IA {{ conf('medico') }}%</span> }
-          <input name="med" [(ngModel)]="g.medico" (ngModelChange)="tocar('medico')" /></label>
+        <label class="field" [class.ia]="ia('dataSolicitacao')" [class.ia-atencao]="atencao('dataSolicitacao')">Data da solicitação * @if (marca('dataSolicitacao'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="dsol" type="date" [(ngModel)]="g.dataSolicitacao" (ngModelChange)="tocar('dataSolicitacao'); dsolEditada = true" required [attr.aria-describedby]="desc('dataSolicitacao')" />
+          @if (dica('dataSolicitacao')) { <small id="ia-dataSolicitacao" class="ia-dica">{{ dica('dataSolicitacao') }}</small> }</label>
+        <label class="field" [class.ia]="ia('medico')" [class.ia-atencao]="atencao('medico')">Médico solicitante @if (marca('medico'); as m) { <app-selo-ia [m]="m" /> }
+          <input name="med" [(ngModel)]="g.medico" (ngModelChange)="tocar('medico')" [attr.aria-describedby]="desc('medico')" />
+          @if (dica('medico')) { <small id="ia-medico" class="ia-dica">{{ dica('medico') }}</small> }</label>
         <label class="field">Data de entrada na fila
           <input name="dent" type="date" [(ngModel)]="g.dataEntrada" [max]="hoje" aria-describedby="dent-dica" />
           <small id="dent-dica" class="muted">Para guias do acervo em papel, informe a data original. Padrão: hoje.</small>
         </label>
         <label class="field">Caixa física / lote <input name="caixa" [(ngModel)]="g.caixa" placeholder="CX-012" /></label>
         @if (modo() === 'manual') {
-          <label class="field">Foto ou PDF da guia (até 10 MB)
+          <label class="field">Foto ou PDF da guia (do computador)
             <input type="file" accept="image/*,application/pdf" (change)="arquivo($event)" />
           </label>
         } @else {
           <div class="field">Guia digitalizada <span class="muted anexo">{{ file ? file.name + ' (anexada)' : 'Envie no bloco acima' }}</span></div>
         }
+        <div class="field span2 fotos">
+          <span>Outras formas de enviar a imagem</span>
+          <div class="fotos-bts">
+            <app-captura-celular (concluido)="fotosCelular($event)" (leitura)="leituraCelular($event)" />
+            <label class="btn outline cam">
+              <input type="file" accept="image/*" capture="environment" class="sr-only" (change)="camera($event)" />
+              <app-icon name="camera" [size]="18" /> Usar câmera deste aparelho
+            </label>
+          </div>
+          <small class="muted">A imagem é enviada no tamanho original, sem compressão.</small>
+          @if (file && modo() === 'manual') { <small class="muted">Arquivo deste aparelho: <b>{{ file.name }}</b> ({{ mb(file.size) }})</small> }
+          @if (fotos().length) {
+            <ul class="mini" role="list" aria-label="Fotos recebidas do celular">
+              @for (a of fotos(); track a.anexoId) {
+                <li>
+                  @if (a.mime.startsWith('image/')) { <img [src]="a.url" alt="" /> } @else { <span class="pdf-mini" aria-hidden="true">PDF</span> }
+                  <small>{{ a.nome || 'Arquivo' }} · {{ mb(a.tamanho) }}</small>
+                </li>
+              }
+            </ul>
+            <small class="ok" role="status">{{ fotos().length }} foto(s) do celular serão anexadas à guia.</small>
+          }
+        </div>
       </div>
     </section>
 
@@ -254,8 +316,9 @@ type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'u
   .banner span { flex: 1; min-width: 220px; }
   .banner app-icon { color: var(--accent-ink); }
   .field.ia input, .field.ia select { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
-  .chip { align-self: flex-start; margin-top: -2px; font-size: .72rem; font-weight: 700; color: var(--accent-ink);
-    background: var(--accent-soft); border-radius: 999px; padding: 1px 8px; }
+  .field.ia-atencao input, .field.ia-atencao select { border-color: var(--warning); background: var(--warning-soft); }
+  .ia-dica { font-weight: 400; font-size: .8rem; color: var(--warning); }
+  .banner-atencao { border-color: color-mix(in srgb, var(--warning) 50%, transparent); }
   .cid-box { position: relative; }
   .cid-drop { position: absolute; z-index: 20; top: calc(100% - 18px); left: 0; right: 0; margin: 0; padding: var(--s2); list-style: none;
     background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); max-height: 300px; overflow: auto; font-weight: 400; }
@@ -267,6 +330,15 @@ type Campo = 'cpf' | 'cns' | 'nome' | 'nascimento' | 'telefone' | 'nomeMae' | 'u
   .add-link { align-self: flex-start; }
   .aviso-dup { margin: 0; padding: var(--s3) var(--s4); border-radius: var(--r); background: var(--warning-soft); color: var(--warning); font-weight: 700; }
   @media (max-width: 640px) { .links li { grid-template-columns: 1fr; } }
+  .fotos { font-weight: 400; }
+  .fotos > span { font-weight: 700; }
+  .fotos-bts { display: flex; gap: var(--s3); flex-wrap: wrap; }
+  .cam { cursor: pointer; gap: 6px; }
+  .cam:focus-within { box-shadow: var(--focus); }
+  .mini { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s3); }
+  .mini li { width: 120px; display: flex; flex-direction: column; gap: 2px; font-size: .75rem; overflow-wrap: anywhere; }
+  .mini img, .pdf-mini { width: 120px; height: 90px; object-fit: cover; border-radius: var(--r-sm); border: 1px solid var(--line); }
+  .pdf-mini { display: grid; place-items: center; background: var(--brand-800); color: #fff; font-weight: 700; }
   .anexo { font-weight: 400; min-height: 44px; display: flex; align-items: center; overflow-wrap: anywhere; }
   @media (max-width: 860px) { .ia-area { grid-template-columns: 1fr; } .drop { min-height: 160px; } .ia-btn { align-self: stretch; } }
   `],
@@ -290,7 +362,13 @@ export class NovaGuiaComponent implements OnDestroy {
   cidAtivo = signal(-1);
   private cid$ = new Subject<string>();
   file: File | null = null;
-  pacienteExistente = signal(false);
+  mb = mb;
+  fotos = signal<ArquivoCaptura[]>([]);
+  capturaId: string | null = null;
+  /** Nome do paciente já cadastrado, quando o CPF/CNS bate com o cadastro. */
+  pacienteExistente = signal<string | null>(null);
+  /** A data da solicitação começa com hoje: só conta como "vazia" para a IA enquanto ninguém a editou. */
+  dsolEditada = false;
   erro = signal('');
   salvando = signal(false);
   cpfOk = () => cpfValido(this.p.cpf);
@@ -303,9 +381,11 @@ export class NovaGuiaComponent implements OnDestroy {
   arrastando = signal(false);
   preview = signal<string | null>(null);
   anuncio = signal('');
-  iaCampos = signal<Map<Campo, number>>(new Map());
+  iaCampos = signal<Map<Campo, MarcaIa>>(new Map());
+  /** Dicas da IA por campo: motivo de atenção, ou "A IA leu: '…' — motivo" quando o valor não pôde ser usado. */
+  iaDicas = signal<Map<Campo, string>>(new Map());
+  nAtencao = computed(() => [...this.iaCampos().values()].filter((m) => m.atencao).length);
   private timers: ReturnType<typeof setTimeout>[] = [];
-  private antes: { p: NovaGuiaComponent['p']; g: NovaGuiaComponent['g']; esp: string } | null = null;
 
   constructor() {
     this.api.meta().subscribe((m) => this.meta.set(m));
@@ -337,11 +417,19 @@ export class NovaGuiaComponent implements OnDestroy {
   ngOnDestroy() { this.limparTimers(); this.revogarPreview(); }
 
   ia(c: Campo) { return this.iaCampos().has(c); }
-  conf(c: Campo) { return this.iaCampos().get(c); }
+  marca(c: Campo) { return this.iaCampos().get(c) ?? null; }
+  atencao(c: Campo) { return !!this.iaCampos().get(c)?.atencao; }
+  dica(c: Campo) { return this.iaDicas().get(c) ?? ''; }
+  /** aria-describedby do campo: descrições fixas mais a dica da IA, se houver. */
+  desc(c: Campo, ...fixos: string[]) {
+    const ids = [...fixos, ...(this.dica(c) ? ['ia-' + c] : [])];
+    return ids.length ? ids.join(' ') : null;
+  }
   /** Edição manual tira a marca de IA: o campo passa a ser responsabilidade de quem digitou. */
   tocar(c: Campo) {
-    if (this.lendo() || !this.iaCampos().has(c)) return;
-    const m = new Map(this.iaCampos()); m.delete(c); this.iaCampos.set(m);
+    if (this.lendo()) return;
+    if (this.iaCampos().has(c)) { const m = new Map(this.iaCampos()); m.delete(c); this.iaCampos.set(m); }
+    if (this.iaDicas().has(c)) { const d = new Map(this.iaDicas()); d.delete(c); this.iaDicas.set(d); }
   }
 
   trocarModo(m: 'manual' | 'ia') { if (!this.lendo()) this.modo.set(m); }
@@ -356,7 +444,7 @@ export class NovaGuiaComponent implements OnDestroy {
     this.erro.set('');
     if (!f) return;
     if (!/^(image\/|application\/pdf)/.test(f.type)) { this.erro.set('Envie uma imagem ou PDF.'); return; }
-    if (f.size > 10 * 1024 * 1024) { this.erro.set('Arquivo maior que 10 MB.'); return; }
+    if (f.size > 25 * 1024 * 1024) { this.erro.set('Arquivo maior que 25 MB.'); return; }
     this.file = f;
     this.revogarPreview();
     this.preview.set(f.type.startsWith('image/') ? URL.createObjectURL(f) : null);
@@ -376,7 +464,6 @@ export class NovaGuiaComponent implements OnDestroy {
   private preencher() {
     const m = this.meta();
     if (!m) return;
-    this.antes = { p: { ...this.p }, g: { ...this.g }, esp: this.especialidadeId };
     const a = AMOSTRAS[Math.floor(Math.random() * AMOSTRAS.length)];
     const proc = m.procedimentos.find((x) => x.nome === a.procedimento);
     const uni = m.unidades.find((x) => x.nome === a.unidade);
@@ -395,22 +482,116 @@ export class NovaGuiaComponent implements OnDestroy {
 
     // Confiança simulada por campo; campos manuscritos (telefone, mãe, médico) costumam vir menores.
     const c = (min: number, max: number) => min + Math.floor(Math.random() * (max - min + 1));
-    const campos = new Map<Campo, number>([
+    const campos = new Map<Campo, MarcaIa>(([
       ['cpf', c(95, 99)], ['cns', c(92, 98)], ['nome', c(94, 99)], ['nascimento', c(90, 97)], ['telefone', c(78, 90)],
       ['nomeMae', c(80, 92)], ['unidadeId', c(93, 99)], ['especialidadeId', c(90, 97)], ['procedimentoId', c(91, 98)],
       ['cid', c(85, 96)], ['dataSolicitacao', c(90, 98)], ['medico', c(76, 89)],
-    ]);
+    ] as [Campo, number][]).map(([k, v]) => [k, { conf: v, atencao: false }]));
     this.iaCampos.set(campos);
-    this.pacienteExistente.set(false);
+    this.iaDicas.set(new Map());
+    this.pacienteExistente.set(null);
     this.lendo.set(false);
     this.anuncio.set(`${campos.size} campos preenchidos pela IA. Revise antes de salvar.`);
   }
 
+  /** Limpa só os campos que a IA preencheu e que ninguém editou (os que ainda têm a marca). */
   desfazer() {
-    if (this.antes) { this.p = this.antes.p; this.g = this.antes.g; this.especialidadeId = this.antes.esp; this.cidTexto = this.g.cid ? fmtCid(this.g.cid) : ''; }
+    for (const c of this.iaCampos().keys()) this.limparCampo(c);
     this.iaCampos.set(new Map());
+    this.iaDicas.set(new Map());
     this.etapa.set(-1);
     this.anuncio.set('Preenchimento da IA desfeito.');
+  }
+
+  private limparCampo(c: Campo) {
+    switch (c) {
+      case 'cpf': case 'cns': case 'nome': case 'nascimento': case 'telefone': case 'nomeMae': this.p[c] = ''; break;
+      case 'unidadeId': case 'procedimentoId': case 'medico': this.g[c] = ''; break;
+      case 'especialidadeId': this.especialidadeId = ''; break;
+      case 'cid': this.g.cid = ''; this.cidTexto = ''; break;
+      case 'dataSolicitacao': this.g.dataSolicitacao = this.hoje; this.dsolEditada = false; break;
+    }
+  }
+
+  private vazio(c: Campo): boolean {
+    switch (c) {
+      case 'cpf': case 'cns': case 'nome': case 'nascimento': case 'telefone': case 'nomeMae': return !this.p[c].trim();
+      case 'unidadeId': case 'procedimentoId': case 'medico': return !String(this.g[c] ?? '').trim();
+      case 'especialidadeId': return !this.especialidadeId;
+      case 'cid': return !this.cidTexto.trim() && !this.g.cid;
+      case 'dataSolicitacao': return !this.g.dataSolicitacao || (this.g.dataSolicitacao === this.hoje && !this.dsolEditada);
+    }
+  }
+
+  // ---- Leitura real pela IA (foto enviada pelo celular) ----
+  leituraCelular(l: LeituraConcluida) { this.aplicarSugestao(l.sugestao); }
+
+  /**
+   * Aplica a sugestão da IA somente nos campos vazios. Valores inválidos de CPF, CID, unidade e procedimento
+   * não entram no campo: viram dica para o digitador escolher. Com várias fotos, cada leitura só completa o que falta.
+   */
+  aplicarSugestao(s: SugestaoIa) {
+    const marcas = new Map(this.iaCampos());
+    const dicas = new Map(this.iaDicas());
+    let n = 0;
+    const txt = (cs?: CampoSugerido) => (cs?.valor == null ? '' : String(cs.valor).trim());
+    const pct = (cs: CampoSugerido) => (cs.confianca == null ? null : Math.round(cs.confianca * 100));
+    const atenc = (cs: CampoSugerido) => !cs.valido || (cs.confianca != null && cs.confianca < 0.7);
+    const leu = (cs: CampoSugerido, padrao: string) => `A IA leu: '${txt(cs)}' — ${cs.motivo || padrao}`;
+    const marcar = (c: Campo, cs: CampoSugerido) => {
+      const a = atenc(cs);
+      marcas.set(c, { conf: pct(cs), atencao: a });
+      if (a && cs.motivo) dicas.set(c, cs.motivo); else dicas.delete(c);
+      n++;
+    };
+    /** Campo de texto livre: entra mesmo se inválido, mas marcado em amarelo com o motivo. */
+    const texto = (c: Campo, cs: CampoSugerido | undefined, set: (v: string) => void, fmtV: (v: string) => string = (v) => v) => {
+      const v = txt(cs);
+      if (!cs || !v || !this.vazio(c)) return;
+      set(fmtV(v));
+      marcar(c, cs);
+    };
+    /** Campo validado (CPF, CID, ids do cadastro): inválido não entra; vira dica. */
+    const validado = (c: Campo, cs: CampoSugerido | undefined, ok: boolean, set: () => void, padrao: string) => {
+      if (!cs || !txt(cs) || !this.vazio(c)) return;
+      if (ok) { set(); marcar(c, cs); } else dicas.set(c, leu(cs, padrao));
+    };
+
+    const pe = s.pacienteExistente;
+    texto('nome', s.pacienteNome, (v) => (this.p.nome = v));
+    validado('cpf', s.cpf, !!s.cpf?.valido, () => (this.p.cpf = mascaraCpf(txt(s.cpf).replace(/\D/g, ''))), 'CPF inválido ou ilegível');
+    texto('cns', s.cns, (v) => (this.p.cns = v.replace(/\D/g, '')));
+    texto('nascimento', s.nascimento, (v) => (this.p.nascimento = v));
+    texto('nomeMae', s.nomeMae, (v) => (this.p.nomeMae = v));
+    texto('telefone', s.telefone, (v) => (this.p.telefone = mascaraTel(v.replace(/\D/g, ''))));
+
+    const uni = s.unidadeSolicitante;
+    validado('unidadeId', uni, !!uni?.valido && uni.id != null, () => (this.g.unidadeId = String(uni!.id)), 'unidade fora do cadastro: escolha manualmente');
+    // Procedimento: pelo nome casado; se não casou, tenta o código SIGTAP casado.
+    const proc = s.procedimento?.valido && s.procedimento.id != null ? s.procedimento
+      : s.codigoSigtap?.valido && s.codigoSigtap.id != null ? s.codigoSigtap : s.procedimento ?? s.codigoSigtap;
+    validado('procedimentoId', proc, !!proc?.valido && proc.id != null, () => (this.g.procedimentoId = String(proc!.id)), 'procedimento fora do catálogo: escolha manualmente');
+
+    const cidS = s.cid;
+    validado('cid', cidS, !!cidS?.valido, () => {
+      const cod = txt(cidS).replace('.', '').toUpperCase();
+      this.g.cid = cod;
+      this.cidTexto = cidS!.nome ? `${fmtCid(cod)} — ${cidS!.nome}` : fmtCid(cod);
+    }, 'CID não encontrado');
+
+    texto('dataSolicitacao', s.dataSolicitacao, (v) => (this.g.dataSolicitacao = v));
+    texto('medico', s.medico, (v) => (this.g.medico = v));
+    // observacoes e crm: não há campo equivalente no formulário.
+
+    this.iaCampos.set(marcas);
+    this.iaDicas.set(dicas);
+    this.anuncio.set(`Leitura da IA concluída: ${n} ${n === 1 ? 'campo preenchido' : 'campos preenchidos'}.`);
+
+    if (pe) {
+      const doc = (txt(s.cpf) || this.p.cpf).replace(/\D/g, '');
+      this.pacienteExistente.set(pe.nome);
+      if (doc.length === 11) this.buscarDoc(doc);
+    }
   }
 
   private limparTimers() { this.timers.forEach(clearTimeout); this.timers = []; }
@@ -420,15 +601,29 @@ export class NovaGuiaComponent implements OnDestroy {
     const d = (doc || '').replace(/\D/g, '');
     if (d.length < 11) return;
     this.api.pacientePorDoc(d).subscribe((pac) => {
-      this.pacienteExistente.set(!!pac);
+      this.pacienteExistente.set(pac ? pac.nome : null);
       if (pac) {
         this.p = { cpf: pac.cpf, cns: pac.cns ?? '', nome: pac.nome, nascimento: pac.nascimento, telefone: pac.telefone ?? '', nomeMae: pac.nomeMae ?? '' };
+        // Dados do paciente vêm do cadastro: tiram as marcas e dicas da IA desses campos.
+        const pac_: Campo[] = ['cpf', 'cns', 'nome', 'nascimento', 'telefone', 'nomeMae'];
+        const m = new Map(this.iaCampos()); const dd = new Map(this.iaDicas());
+        pac_.forEach((c) => { m.delete(c); dd.delete(c); });
+        this.iaCampos.set(m); this.iaDicas.set(dd);
       }
     });
   }
+  fotosCelular(c: CapturaConcluida) { this.capturaId = c.capturaId; this.fotos.set(c.arquivos); }
+  /** Foto tirada pela câmera deste aparelho: arquivo original, sem redimensionar. */
+  camera(ev: Event) {
+    const f = (ev.target as HTMLInputElement).files?.[0] ?? null;
+    if (!f) return;
+    this.erro.set('');
+    if (f.size > 25 * 1024 * 1024) { this.erro.set('Arquivo grande demais.'); return; }
+    this.file = f;
+  }
   arquivo(ev: Event) {
     const f = (ev.target as HTMLInputElement).files?.[0] ?? null;
-    if (f && f.size > 10 * 1024 * 1024) { this.erro.set('Arquivo maior que 10 MB.'); return; }
+    if (f && f.size > 25 * 1024 * 1024) { this.erro.set('Arquivo maior que 25 MB.'); return; }
     this.file = f;
   }
   salvar() {
@@ -448,7 +643,8 @@ export class NovaGuiaComponent implements OnDestroy {
     Object.entries({ ...this.p, cpf: this.p.cpf.replace(/\D/g, ''), cns: this.p.cns.replace(/\D/g, '') }).forEach(([k, v]) => fd.append(k, v));
     Object.entries(this.g).forEach(([k, v]) => { if (v) fd.append(k, v); });
     if (links.length) fd.append('links', JSON.stringify(links));
-    if (this.file) fd.append('anexo', this.file);
+    if (this.file) fd.append('anexo', this.file, this.file.name);
+    if (this.capturaId) fd.append('capturaId', this.capturaId);
     this.salvando.set(true);
     this.api.criarGuia(fd).subscribe({
       next: (r) => {

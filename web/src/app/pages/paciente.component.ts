@@ -1,15 +1,18 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, viewChild } from '@angular/core';
+import { HttpEventType } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { IconComponent } from '../core/icon.component';
+import { CapturaCelularComponent } from '../ui/captura-celular.component';
 import {
-  Api, AuthService, GuiaDetalhe, GuiaResumo, ORIGEM_LABEL, Paciente, STATUS_ABERTOS, STATUS_LABEL, Status, erroApi, fmt,
+  Anexo, Api, AuthService, GuiaDetalhe, mb, GuiaResumo, ORIGEM_LABEL, Paciente, STATUS_ABERTOS, STATUS_LABEL, Status, erroApi, fmt,
   prioClasse, prioLabel, transicoes,
 } from '../core/api';
 
 @Component({
   selector: 'app-paciente',
   standalone: true,
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, IconComponent, CapturaCelularComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
   @if (paciente(); as p) {
@@ -78,10 +81,43 @@ import {
               <dt>Regulador</dt><dd>{{ g.regulador ?? '—' }}@if (g.reguladoEm) { <small class="muted"> em {{ f.dataHora(g.reguladoEm) }}</small> }</dd>
               <dt>Caixa física</dt><dd>{{ g.caixa ?? '—' }}</dd>
               @if (g.duplicada) { <dt>Duplicidade</dt><dd class="erro">Guia repetida para o mesmo procedimento{{ g.duplicadaDe ? ' (ver ' + g.duplicadaDe + ')' : '' }}</dd> }
-              <dt>Guia digitalizada</dt>
-              <dd>@if (g.anexoUrl) { <a [href]="g.anexoUrl" target="_blank" rel="noopener">Abrir arquivo<span class="sr-only"> (abre em nova aba)</span></a> } @else { Sem anexo }</dd>
             </dl>
-            @if (g.anexoUrl && ehImagem(g.anexoUrl)) { <img [src]="g.anexoUrl" [alt]="'Imagem da guia ' + g.numero" class="anexo" /> }
+
+            <h3 class="h-hist">Imagens da guia</h3>
+            @if (g.anexos?.length) {
+              <ul class="gal" role="list">
+                @for (a of g.anexos; track a.id) {
+                  <li>
+                    <button type="button" class="gal-th" (click)="ver(a)" [attr.aria-label]="'Abrir ' + (a.nome || 'imagem') + (ehPdf(a) ? ' (PDF, nova aba)' : '')">
+                      @if (ehPdf(a)) { <span class="gal-pdf" aria-hidden="true">PDF</span> } @else { <img [src]="a.url" alt="" loading="lazy" /> }
+                    </button>
+                    <span class="badge" [class.cel]="a.origem === 'CELULAR'">{{ a.origem === 'CELULAR' ? 'Celular' : 'Computador' }}</span>
+                    <small class="muted">{{ a.usuario || '—' }} · <span class="tnum">{{ f.dataHora(a.criadoEm) }}</span> · <span class="tnum">{{ mb(a.tamanho) }}</span></small>
+                    @if (a.descricao) { <small>{{ a.descricao }}</small> }
+                    @if (podeLinks()) {
+                      <button type="button" class="btn ghost gal-rm" (click)="removerAnexo(g, a)" [attr.aria-label]="'Remover ' + (a.nome || 'imagem')">
+                        <app-icon name="trash" [size]="16" /> Remover</button>
+                    }
+                  </li>
+                }
+              </ul>
+            } @else if (g.anexoUrl) {
+              <p><a [href]="g.anexoUrl" target="_blank" rel="noopener">Abrir arquivo<span class="sr-only"> (abre em nova aba)</span></a></p>
+              @if (ehImagem(g.anexoUrl)) { <img [src]="g.anexoUrl" [alt]="'Imagem da guia ' + g.numero" class="anexo" /> }
+            } @else { <p class="muted">Sem imagens.</p> }
+
+            @if (podeLinks()) {
+              <div class="gal-add">
+                <label class="btn outline" [class.desab]="enviando()">
+                  <input type="file" class="sr-only" accept="image/jpeg,image/png,image/webp,application/pdf" multiple (change)="addDoComputador(g, $event)" [disabled]="enviando()" />
+                  <app-icon name="plus" [size]="18" /> Adicionar do computador
+                </label>
+                <app-captura-celular [guiaId]="g.id" (concluido)="selecionar(g.id)" />
+              </div>
+              @if (enviando()) {
+                <div class="prog"><progress max="100" [value]="progUp()" aria-label="Progresso do envio"></progress> <span class="tnum">{{ progUp() }}%</span></div>
+              }
+            }
 
             <h3 class="h-hist">Links de exames</h3>
             <ul class="links" role="list">
@@ -142,8 +178,45 @@ import {
       }
     </div>
   </div>
-  }`,
+  }
+  <dialog #viewer class="vw" aria-label="Imagem em tamanho real" (cancel)="fecharVer($event)" (click)="foraVer($event)">
+    @if (vendo(); as a) {
+      <div class="vw-bar">
+        <span class="vw-nome">{{ a.nome || 'Imagem' }}</span>
+        <span class="muted">Clique na imagem para {{ zoom() > 1 ? 'reduzir' : 'ampliar' }}; role com Ctrl para ajustar.</span>
+        <a [href]="a.url" target="_blank" rel="noopener">Abrir em nova aba<span class="sr-only"> (abre em nova aba)</span></a>
+        <button type="button" class="btn ghost" (click)="fecharVer()" aria-label="Fechar">✕</button>
+      </div>
+      <div class="vw-area" (wheel)="roda($event)">
+        <img [src]="a.url" [alt]="a.nome || 'Imagem da guia'" [style.width.%]="zoom() * 100" [class.ampliada]="zoom() > 1" (click)="alternarZoom()" />
+      </div>
+    }
+  </dialog>`,
   styles: [`
+  .gal { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--s3); }
+  .gal li { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; font-size: .82rem; }
+  .gal-th { all: unset; box-sizing: border-box; cursor: zoom-in; width: 100%; height: 120px; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--surface-2); }
+  .gal-th:focus-visible { box-shadow: var(--focus); }
+  .gal-th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .gal-pdf { display: grid; place-items: center; height: 100%; background: var(--brand-800); color: #fff; font-weight: 700; }
+  .badge.cel { background: var(--accent-soft); color: var(--accent-ink); }
+  .gal-rm { padding-inline: 6px; }
+  .gal-add { display: flex; gap: var(--s3); flex-wrap: wrap; margin-top: var(--s3); }
+  .gal-add label { cursor: pointer; gap: 6px; }
+  .gal-add label:focus-within { box-shadow: var(--focus); }
+  .gal-add label.desab { opacity: .6; pointer-events: none; }
+  .prog { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+  .prog progress { flex: 1; height: 10px; }
+  .vw { border: 0; padding: 0; width: 96vw; height: 94vh; max-width: none; max-height: none; background: #111; color: #fff; border-radius: var(--r); }
+  .vw::backdrop { background: rgba(0, 0, 0, .8); }
+  .vw-bar { display: flex; align-items: center; gap: var(--s4); padding: var(--s2) var(--s4); background: #000; flex-wrap: wrap; }
+  .vw-bar a { color: #9fe3ea; } .vw-bar .muted { color: #bbb; font-size: .85rem; flex: 1; }
+  .vw-bar .btn { color: #fff; }
+  .vw-nome { font-weight: 700; overflow-wrap: anywhere; }
+  .vw-area { height: calc(100% - 56px); overflow: auto; display: flex; align-items: flex-start; justify-content: center; }
+  .vw-area img { max-width: none; cursor: zoom-in; display: block; margin: auto; }
+  .vw-area img:not(.ampliada) { max-width: 100%; max-height: 100%; width: auto !important; object-fit: contain; }
+  .vw-area img.ampliada { cursor: zoom-out; }
   .cols-p { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--s5); align-items: start; }
   .stack { display: flex; flex-direction: column; gap: var(--s5); min-width: 0; }
   .guias { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
@@ -256,6 +329,60 @@ export class PacienteComponent {
   removerLink(g: GuiaDetalhe, linkId: number | string) {
     this.api.removerLink(g.id, linkId).subscribe({
       next: () => { this.msg.set('Link removido.'); this.selecionar(g.id); },
+      error: (e) => this.erro.set(erroApi(e)),
+    });
+  }
+  mb = mb;
+  private viewer = viewChild.required<ElementRef<HTMLDialogElement>>('viewer');
+  vendo = signal<Anexo | null>(null);
+  zoom = signal(1);
+  enviando = signal(false);
+  progUp = signal(0);
+
+  ehPdf(a: Anexo) { return a.mime === 'application/pdf' || /\.pdf(\?|$)/i.test(a.nome || ''); }
+  ver(a: Anexo): void {
+    if (this.ehPdf(a)) { window.open(a.url, '_blank', 'noopener'); return; }
+    this.vendo.set(a);
+    this.zoom.set(1);
+    const d = this.viewer().nativeElement;
+    if (!d.open) d.showModal();
+  }
+  fecharVer(e?: Event): void { e?.preventDefault(); this.viewer().nativeElement.close(); this.vendo.set(null); }
+  foraVer(e: MouseEvent): void { if (e.target === this.viewer().nativeElement) this.fecharVer(); }
+  alternarZoom(): void { this.zoom.set(this.zoom() > 1 ? 1 : 2); }
+  roda(e: WheelEvent): void {
+    if (!e.ctrlKey && this.zoom() === 1) return;
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const z = Math.min(5, Math.max(1, this.zoom() + (e.deltaY < 0 ? 0.25 : -0.25)));
+    this.zoom.set(z);
+  }
+
+  addDoComputador(g: GuiaDetalhe, ev: Event) {
+    const input = ev.target as HTMLInputElement;
+    const arquivos = Array.from(input.files ?? []);
+    input.value = '';
+    if (!arquivos.length) return;
+    this.erro.set('');
+    this.enviando.set(true);
+    const proximo = (i: number) => {
+      if (i >= arquivos.length) { this.enviando.set(false); this.msg.set('Imagens adicionadas.'); this.selecionar(g.id); return; }
+      this.progUp.set(0);
+      this.api.enviarAnexo(g.id, arquivos[i]).subscribe({
+        next: (e) => {
+          if (e.type === HttpEventType.UploadProgress && e.total) {
+            this.progUp.set(Math.round(((i + e.loaded / e.total) / arquivos.length) * 100));
+          } else if (e.type === HttpEventType.Response) proximo(i + 1);
+        },
+        error: (e) => { this.enviando.set(false); this.erro.set(`${arquivos[i].name}: ${erroApi(e, 'falha no envio.')}`); this.selecionar(g.id); },
+      });
+    };
+    proximo(0);
+  }
+  removerAnexo(g: GuiaDetalhe, a: Anexo) {
+    if (!confirm(`Remover a imagem "${a.nome || 'sem nome'}" desta guia?`)) return;
+    this.api.removerAnexo(g.id, a.id).subscribe({
+      next: () => { this.msg.set('Imagem removida.'); this.selecionar(g.id); },
       error: (e) => this.erro.set(erroApi(e)),
     });
   }
