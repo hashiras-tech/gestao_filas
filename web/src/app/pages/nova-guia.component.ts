@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, Input, OnDestroy, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, OnDestroy, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -88,6 +88,7 @@ export class SeloIaComponent {
     <div class="seg" role="group" aria-labelledby="t-modo">
       <button type="button" [attr.aria-pressed]="modo() === 'manual'" (click)="trocarModo('manual')">Digitar manualmente</button>
       <button type="button" [attr.aria-pressed]="modo() === 'ia'" (click)="trocarModo('ia')">✦ Ler guia com IA</button>
+      <button type="button" [attr.aria-pressed]="modo() === 'celular'" (click)="trocarModo('celular')">📱 Foto pelo celular</button>
     </div>
 
     @if (modo() === 'ia') {
@@ -124,6 +125,34 @@ export class SeloIaComponent {
           </button>
           <p class="nota">Simulação para apresentação: os dados preenchidos são fictícios, não lidos do arquivo.</p>
         </div>
+      </div>
+    }
+
+    @if (modo() === 'celular') {
+      <div class="cel-area">
+        <ol class="cel-passos">
+          <li>Aponte a câmera do celular para o QR code (se fechou, clique em <b>Tirar foto pelo celular</b>).</li>
+          <li>Fotografe a guia no celular (a foto vai no tamanho original).</li>
+          <li>A IA local lê a foto e <b>preenche o formulário abaixo</b>. Confira cada campo antes de salvar.</li>
+        </ol>
+        <div class="cel-acoes">
+          <app-captura-celular (concluido)="fotosCelular($event)" (leitura)="leituraCelular($event)" />
+          @if (leiturasCelular()) {
+            <span class="ok" role="status">✓ {{ leiturasCelular() }} {{ leiturasCelular() === 1 ? 'foto lida' : 'fotos lidas' }} pela IA: campos preenchidos abaixo.</span>
+          }
+        </div>
+        @if (fotos().length) {
+          <ul class="mini" role="list" aria-label="Fotos recebidas do celular">
+            @for (a of fotos(); track a.anexoId) {
+              <li>
+                @if (a.mime.startsWith('image/')) { <img [src]="a.url" alt="" /> } @else { <span class="pdf-mini" aria-hidden="true">PDF</span> }
+                <small>{{ a.nome || 'Arquivo' }} · {{ mb(a.tamanho) }}</small>
+              </li>
+            }
+          </ul>
+          <small class="ok" role="status">{{ fotos().length }} foto(s) do celular serão anexadas à guia.</small>
+        }
+        <p class="nota">A leitura é feita no servidor de IA da equipe: a imagem não vai para serviços de IA externos.</p>
       </div>
     }
   </section>
@@ -231,32 +260,24 @@ export class SeloIaComponent {
           <label class="field">Foto ou PDF da guia (do computador)
             <input type="file" accept="image/*,application/pdf" (change)="arquivo($event)" />
           </label>
+        } @else if (modo() === 'celular') {
+          <div class="field">Guia digitalizada <span class="muted anexo">{{ fotos().length ? fotos().length + ' foto(s) do celular (anexadas)' : 'Envie pelo celular no bloco acima' }}</span></div>
         } @else {
           <div class="field">Guia digitalizada <span class="muted anexo">{{ file ? file.name + ' (anexada)' : 'Envie no bloco acima' }}</span></div>
         }
-        <div class="field span2 fotos">
-          <span>Outras formas de enviar a imagem</span>
-          <div class="fotos-bts">
-            <app-captura-celular (concluido)="fotosCelular($event)" (leitura)="leituraCelular($event)" />
-            <label class="btn outline cam">
-              <input type="file" accept="image/*" capture="environment" class="sr-only" (change)="camera($event)" />
-              <app-icon name="camera" [size]="18" /> Usar câmera deste aparelho
-            </label>
+        @if (modo() === 'manual') {
+          <div class="field span2 fotos">
+            <span>Ou fotografe com este aparelho</span>
+            <div class="fotos-bts">
+              <label class="btn outline cam">
+                <input type="file" accept="image/*" capture="environment" class="sr-only" (change)="camera($event)" />
+                <app-icon name="camera" [size]="18" /> Usar câmera deste aparelho
+              </label>
+            </div>
+            <small class="muted">A imagem é enviada no tamanho original, sem compressão. Para ler com IA pelo celular, use "📱 Foto pelo celular" no topo.</small>
+            @if (file) { <small class="muted">Arquivo deste aparelho: <b>{{ file.name }}</b> ({{ mb(file.size) }})</small> }
           </div>
-          <small class="muted">A imagem é enviada no tamanho original, sem compressão.</small>
-          @if (file && modo() === 'manual') { <small class="muted">Arquivo deste aparelho: <b>{{ file.name }}</b> ({{ mb(file.size) }})</small> }
-          @if (fotos().length) {
-            <ul class="mini" role="list" aria-label="Fotos recebidas do celular">
-              @for (a of fotos(); track a.anexoId) {
-                <li>
-                  @if (a.mime.startsWith('image/')) { <img [src]="a.url" alt="" /> } @else { <span class="pdf-mini" aria-hidden="true">PDF</span> }
-                  <small>{{ a.nome || 'Arquivo' }} · {{ mb(a.tamanho) }}</small>
-                </li>
-              }
-            </ul>
-            <small class="ok" role="status">{{ fotos().length }} foto(s) do celular serão anexadas à guia.</small>
-          }
-        </div>
+        }
       </div>
     </section>
 
@@ -288,7 +309,10 @@ export class SeloIaComponent {
   .ok { margin: var(--s3) 0 0; }
   small.erro:empty { display: none; }
   input[type='file'] { padding: 8px; }
-  .modo .seg { max-width: 460px; margin-top: var(--s3); }
+  .modo .seg { max-width: 680px; margin-top: var(--s3); }
+  .cel-area { display: flex; flex-direction: column; gap: var(--s4); margin-top: var(--s5); }
+  .cel-passos { margin: 0; padding-left: 1.3em; display: flex; flex-direction: column; gap: var(--s2); }
+  .cel-acoes { display: flex; align-items: center; gap: var(--s4); flex-wrap: wrap; }
   .ia-area { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s5); margin-top: var(--s5); }
   .drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s3); text-align: center;
     min-height: 220px; padding: var(--s5); border: 2px dashed var(--line-strong); border-radius: var(--r-lg); cursor: pointer;
@@ -375,7 +399,10 @@ export class NovaGuiaComponent implements OnDestroy {
   procedimentos = computed(() => this.meta()?.procedimentos ?? []);
 
   // ---- Leitura com IA (simulada) ----
-  modo = signal<'manual' | 'ia'>('manual');
+  modo = signal<'manual' | 'ia' | 'celular'>('manual');
+  private celular = viewChild(CapturaCelularComponent);
+  /** Quantas fotos do celular a IA já leu e aplicou no formulário. */
+  leiturasCelular = signal(0);
   lendo = signal(false);
   etapa = signal(-1);
   arrastando = signal(false);
@@ -432,7 +459,12 @@ export class NovaGuiaComponent implements OnDestroy {
     if (this.iaDicas().has(c)) { const d = new Map(this.iaDicas()); d.delete(c); this.iaDicas.set(d); }
   }
 
-  trocarModo(m: 'manual' | 'ia') { if (!this.lendo()) this.modo.set(m); }
+  trocarModo(m: 'manual' | 'ia' | 'celular') {
+    if (this.lendo() || this.modo() === m) return;
+    this.modo.set(m);
+    // Foto pelo celular: já abre o QR code.
+    if (m === 'celular') setTimeout(() => this.celular()?.abrir());
+  }
 
   arquivoIa(ev: Event) { this.definirArquivo((ev.target as HTMLInputElement).files?.[0] ?? null); }
   soltar(ev: DragEvent) {
@@ -524,7 +556,10 @@ export class NovaGuiaComponent implements OnDestroy {
   }
 
   // ---- Leitura real pela IA (foto enviada pelo celular) ----
-  leituraCelular(l: LeituraConcluida) { this.aplicarSugestao(l.sugestao); }
+  leituraCelular(l: LeituraConcluida) {
+    this.aplicarSugestao(l.sugestao);
+    this.leiturasCelular.update((n) => n + 1);
+  }
 
   /**
    * Aplica a sugestão da IA somente nos campos vazios. Valores inválidos de CPF, CID, unidade e procedimento
