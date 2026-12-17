@@ -211,6 +211,11 @@ table.grid tbody tr:hover td { background: var(--brand-50); }
 .st-ENCERRADO { background: var(--success-soft); color: var(--success); }
 .st-DEVOLVIDO { background: var(--danger-soft); color: var(--danger); }
 .st-INDEFERIDO { background: #eceff3; color: var(--ink-2); }
+.rs-PENDENTE, .rs-PROCESSANDO { background: var(--brand-100); color: var(--brand-700); }
+.rs-EXTRAIDO { background: var(--accent-soft); color: var(--accent-ink); }
+.rs-FALHA { background: var(--warning-soft); color: var(--warning); }
+.rs-CONFIRMADO { background: var(--success-soft); color: var(--success); }
+.rs-DESCARTADO { background: #eceff3; color: var(--ink-2); }
 .tabs { display: flex; flex-wrap: wrap; gap: var(--s2); border-bottom: 1px solid var(--line); }
 .tabs button { all: unset; box-sizing: border-box; cursor: pointer; min-height: 44px; padding: 0 var(--s4); font-weight: 700; color: var(--ink-2);
   border-bottom: 3px solid transparent; }

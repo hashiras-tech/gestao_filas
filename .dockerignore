@@ -1,0 +1,11 @@
+# Reserva para builders sem suporte a <Dockerfile>.dockerignore (kaniko, builder legado).
+# images_ocr/ tem documentos reais de pacientes: nunca no contexto de build.
+images_ocr/
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+.git
+.claude
+telas
+*.docx

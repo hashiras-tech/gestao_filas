@@ -69,7 +69,7 @@ const ABAS: { id: Aba; nome: string; perm: Permissao }[] = [
       }
       @case ('parametros') {
         <h2 class="card-title">Parâmetros do sistema</h2>
-        <p class="card-sub">Prazos dos alertas do painel e data de corte do acervo em papel.</p>
+        <p class="card-sub">Prazos dos alertas do painel, data de corte do acervo em papel, sessão e imagens.</p>
         @if (!par()) { <p class="muted" role="status">Carregando…</p> }
         <app-form-dialog #fdPar modo="inline" entidade="parâmetros" [campos]="campPar" [salvar]="salvarPar" rotuloSalvar="Salvar parâmetros" />
       }
@@ -105,7 +105,7 @@ export class ConfiguracoesComponent {
     if (a === 'usuarios' && !this.usuarios().length) this.carregarUsuarios();
     if (a === 'parametros') {
       this.api.parametros().subscribe({
-        next: (p) => { this.par.set(p); setTimeout(() => this.fdPar()?.abrir({ ...p })); },
+        next: (p) => { this.par.set(p); setTimeout(() => this.fdPar()?.abrir({ sessao_inatividade_min: '15', captura_validade_min: '15', anexo_max_mb: '15', ...p })); },
         error: (e) => this.erro.set(erroApi(e)),
       });
     }
@@ -229,11 +229,19 @@ export class ConfiguracoesComponent {
     { nome: 'alerta_regulador_dias', rotulo: 'Alerta de regulador sem acesso (dias)', tipo: 'number', obrigatorio: true, min: 1, max: 365 },
     { nome: 'corte_acervo', rotulo: 'Data de corte do acervo', tipo: 'date', obrigatorio: true,
       dica: 'Guias com entrada antes desta data são tratadas como acervo em papel.' },
+    { nome: 'sessao_inatividade_min', rotulo: 'Encerrar sessão após N minutos sem uso', tipo: 'number', obrigatorio: true, min: 5, max: 240,
+      dica: 'De 5 a 240 minutos. Vale a partir do próximo login.' },
+    { nome: 'captura_validade_min', rotulo: 'Validade do QR code de foto (min)', tipo: 'number', obrigatorio: true, min: 5, max: 60,
+      dica: 'De 5 a 60 minutos.' },
+    { nome: 'anexo_max_mb', rotulo: 'Tamanho máximo por imagem (MB)', tipo: 'number', obrigatorio: true, min: 1, max: 25,
+      dica: 'De 1 a 25 MB.' },
   ];
   salvarPar = (v: Valores) => {
     const body: Parametros = {
       alerta_analise_dias: String(v['alerta_analise_dias']), alerta_pendencia_dias: String(v['alerta_pendencia_dias']),
       alerta_regulador_dias: String(v['alerta_regulador_dias']), corte_acervo: v['corte_acervo'],
+      sessao_inatividade_min: String(v['sessao_inatividade_min']), captura_validade_min: String(v['captura_validade_min']),
+      anexo_max_mb: String(v['anexo_max_mb']),
     };
     return this.api.salvarParametros(body).pipe(tap((p) => this.par.set(p)));
   };

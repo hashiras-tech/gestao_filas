@@ -5,7 +5,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
-import { carregarUsuario, HttpErr, Usuario } from './core/db';
+import { abrirSessao, encerrarSessao, HttpErr, Usuario, validarSessao } from './core/db';
 import * as R from './core/regras';
 import { Database } from './database';
 
@@ -25,13 +25,14 @@ export class AuthGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest();
     const [tipo, token] = (req.headers.authorization ?? '').split(' ');
     if (tipo !== 'Bearer' || !token) throw new UnauthorizedException();
-    let sub: number;
+    let t: { sub: number; sid?: string };
     try {
-      sub = (await this.jwt.verifyAsync<{ sub: number }>(token)).sub;
+      t = await this.jwt.verifyAsync<{ sub: number; sid?: string }>(token);
     } catch {
       throw new UnauthorizedException();
     }
-    req.user = await carregarUsuario(this.db, sub, ip(req));
+    // Sessão no servidor: inatividade, logout e revogação valem na hora.
+    req.user = await validarSessao(this.db, t.sid, t.sub, ip(req));
     return true;
   }
 }
@@ -53,8 +54,9 @@ export class AuthController {
   async login(@Body() b: { login?: string; senha?: string }, @Req() req: Request) {
     try {
       const sub = await R.login(this.db, b.login, b.senha, ip(req));
-      const u = await carregarUsuario(this.db, sub, ip(req));
-      return { token: await this.jwt.signAsync({ sub }), user: R.sessao(u) };
+      const sid = await abrirSessao(this.db, sub, ip(req), req.headers['user-agent'] ?? null);
+      const u = await validarSessao(this.db, sid, sub, ip(req));
+      return { token: await this.jwt.signAsync({ sub, sid }), user: R.sessao(u) };
     } catch (e) {
       if (e instanceof HttpErr) throw new HttpException(e.message, e.status);
       throw e;
@@ -64,4 +66,8 @@ export class AuthController {
   /** Sessão atual (o front chama ao abrir para pegar permissões atualizadas). */
   @Get('eu')
   eu(@Req() req: { user: Usuario }) { return R.sessao(req.user); }
+
+  /** Logout: encerra a sessão no servidor. */
+  @Post('logout')
+  logout(@Req() req: { user: Usuario }) { return encerrarSessao(this.db, req.user); }
 }

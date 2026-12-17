@@ -1,3 +1,15 @@
+# Ambiente local completo:
+#   docker compose up -d --build        -> tudo:
+#     front       http://localhost:4200          (login: gestor/gestor123, digitador/senha123...)
+#     API         http://localhost:3100/api      (Swagger: /api/docs)
+#     MCP         http://localhost:3200/mcp
+#     extrator    leitura em LOTE pelo Gemma (guia_rascunho, banco local)
+#     ia-ponte    leitura da FOTO DO CELULAR pelo Gemma (contrato HTTP pull, docs/ia-contrato.md)
+#   docker compose exec -T db psql -U sus -d gestao_fila < db/seeds/dev.sql   -> dados de exemplo (1ª vez)
+#   docker compose run --rm backend-test      -> testes unitários + integração (banco descartável)
+# O extrator de PRODUÇÃO (extrator/docker-compose.yml, ligado ao Supabase) é outro projeto: este não mexe nele.
+x-ia-local: &ia-local
+  IA_TOKEN: ${IA_TOKEN:-dev-ia-token-somente-local-0123456789}
 services:
   db:
     image: postgres:16-alpine
@@ -6,8 +18,108 @@ services:
       POSTGRES_PASSWORD: sus
       POSTGRES_DB: gestao_fila
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sus -d gestao_fila"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: { context: ., dockerfile: backend/Dockerfile, target: dev }
+    user: "${UID:-1000}:${GID:-1000}"   # arquivos gerados (dist/) com o dono do repositório
+    environment:
+      DATABASE_URL: postgres://sus:sus@db:5432/gestao_fila
+      JWT_SECRET: ${JWT_SECRET:-dev-somente-local-troque-em-producao-0123456789}
+      GESTOR_SENHA: ${GESTOR_SENHA:-gestor123}
+      PORT: "3000"
+      <<: *ia-local
+      # Base dos links de imagem/retorno enviados à IA: a ia-ponte roda na rede do host.
+      PUBLIC_URL: http://127.0.0.1:${BACKEND_PORTA:-3100}
+    ports:
+      - "127.0.0.1:${BACKEND_PORTA:-3100}:3000"   # 3000 do host é do Grafana (projeto OCR)
+    volumes:
+      # node_modules vem do próprio repositório (instalado por backend/run.sh no mesmo node:22-alpine)
+      - ./backend:/app
+      - ./db/migrations:/migrations:ro
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Microsserviço MCP (agentes de IA). Não acessa o banco: chama a API do backend com o token do usuário.
+  mcp:
+    build: { context: ./mcp, target: dev }
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      BACKEND_URL: http://backend:3000/api
+      MCP_PERFIL: ${MCP_PERFIL:-SEM_PII}   # COMPLETO só com modelo local (dados de pacientes)
+      PORT: "3200"
+    ports:
+      - "127.0.0.1:${MCP_PORTA:-3200}:3200"
+    volumes:
+      - ./mcp:/app
+    depends_on:
+      - backend
+
+  # Front Angular (ng serve) com proxy para o backend da rede do compose.
+  web:
+    image: node:22-alpine
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /app
+    environment: { HOME: /tmp, NG_CLI_ANALYTICS: "false" }
+    command: ["sh", "-c", "[ -d node_modules/@angular ] || npm ci --no-audit --no-fund; npx ng serve --host 0.0.0.0 --port 4200 --proxy-config proxy.docker.json"]
+    ports:
+      # Para testar a foto pelo celular na mesma rede Wi-Fi, troque por "0.0.0.0:4200:4200" (expõe na rede local).
+      - "${WEB_BIND:-127.0.0.1}:4200:4200"
+    volumes:
+      - ./web:/app
+    depends_on:
+      - backend
+
+  # Leitura em LOTE pelo Gemma (mesmo código do extrator de produção, mas no banco local, sem modelo reserva).
+  extrator:
+    build: { context: ., dockerfile: extrator/Dockerfile }
+    image: gestao-fila-extrator:dev
+    network_mode: host   # alcança o Ollama (127.0.0.1:11434) e o Postgres local (127.0.0.1:5433)
+    environment: &extrator-env
+      DATABASE_URL: postgres://app_extrator:extrator-local@127.0.0.1:5433/gestao_fila
+      LLM_BASE_URL: http://127.0.0.1:11434/v1
+      LLM_MODELO: ${LLM_MODELO:-gemma4:26b-a4b}
+      CONCORRENCIA: "1"   # o Ollama é dividido com produção e com o projeto OCR
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Leitura da FOTO DO CELULAR pelo Gemma: atende o contrato HTTP (modo pull) com o mesmo pipeline do lote.
+  ia-ponte:
+    image: gestao-fila-extrator:dev
+    network_mode: host
+    command: ["node", "dist/ponte-http.js"]
+    environment:
+      <<: [*extrator-env, *ia-local]
+      SISTEMA_URL: http://127.0.0.1:${BACKEND_PORTA:-3100}
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      - extrator
+      - backend
+
+  backend-test:
+    profiles: ["test"]
+    build: { context: ., dockerfile: backend/Dockerfile, target: dev }
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      # Conexão administrativa: os testes criam um banco descartável por execução a partir de um template migrado.
+      TEST_ADMIN_URL: postgres://sus:sus@db:5432/postgres
+      MIGRATIONS_DIR: /migrations
+    volumes:
+      - ./backend:/app
+      - ./db/migrations:/migrations:ro
+    depends_on:
+      db: { condition: service_healthy }
+    command: ["npm", "run", "test:all"]
+
 volumes:
   pgdata:

@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import {
   ACAO_AUDITORIA_LABEL, ACOES_AUDITORIA, Api, AuthService, ENTIDADES_AUDITORIA, Page, RegistroAuditoria, Usuario, erroApi, fmt,
 } from '../core/api';
+import { DataBrDirective } from '../core/data-br.directive';
 import { IconComponent } from '../core/icon.component';
 
 const TAMANHO = 50;
@@ -15,7 +16,7 @@ const vazios = () => ({ usuarioId: null as number | null, usuarioTexto: '', acao
 @Component({
   selector: 'app-auditoria',
   standalone: true,
-  imports: [FormsModule, IconComponent],
+  imports: [FormsModule, DataBrDirective, IconComponent],
   template: `
   <div class="page">
     <header class="page-head"><div><span class="eyebrow">Acesso</span><h1>Auditoria</h1>
@@ -37,8 +38,8 @@ const vazios = () => ({ usuarioId: null as number | null, usuarioTexto: '', acao
         <label class="field">Entidade
           <select name="entidade" [(ngModel)]="f.entidade" (ngModelChange)="f.entidadeId = ''"><option value="">Todas</option>
             @for (e of entidades; track e.v) { <option [value]="e.v">{{ e.nome }}</option> }</select></label>
-        <label class="field">De <input type="date" name="de" [(ngModel)]="f.de" /></label>
-        <label class="field">Até <input type="date" name="ate" [(ngModel)]="f.ate" [min]="f.de" /></label>
+        <label class="field">De <input dataBr name="de" [(ngModel)]="f.de" /></label>
+        <label class="field">Até <input dataBr name="ate" [(ngModel)]="f.ate" [min]="f.de" /></label>
         <label class="field">Texto livre <input type="search" name="q" [(ngModel)]="f.q" placeholder="Resumo, IP…" /></label>
         <div class="bts">
           <button class="btn" type="submit"><app-icon name="search" [size]="18" /> Filtrar</button>

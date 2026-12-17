@@ -1,5 +1,7 @@
-import { auditar, Db, exigir, HttpErr, Permissao, pode, Row, Usuario } from './db';
+import { auditar, Db, exigir, HttpErr, json, Permissao, pode, Row, Usuario } from './db';
+import { cidCodigo, cnsValido, cpfValido, hojeBrasil } from './validacao';
 import { CredenciaisSigtap, detalharProcedimentoOficial, ProcedimentoOficial, SigtapIndisponivel } from './sigtap-soap';
+import { anexosDaGuia, gravarArquivo, lerConteudo, vincularCaptura } from './captura';
 
 /**
  * Regras do sistema de gestão de fila e regulação (reunião de 28/11/2026).
@@ -31,18 +33,8 @@ export const int = (v: unknown) => (v === undefined || v === null || v === '' ||
 export const so = (v: unknown) => String(v ?? '').replace(/\D/g, '');
 const txt = (v: unknown) => { const s = String(v ?? '').trim(); return s || null; };
 /** CID no SIGTAP vem sem ponto ("H259"); aceita "H25.9". */
-const cidCod = (v: unknown) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
-
-export function cpfValido(c: string): boolean {
-  if (c.length !== 11 || /^(\d)\1+$/.test(c)) return false;
-  const dv = (n: number) => {
-    let s = 0;
-    for (let i = 0; i < n; i++) s += +c[i] * (n + 1 - i);
-    const r = (s * 10) % 11;
-    return r === 10 ? 0 : r;
-  };
-  return dv(9) === +c[9] && dv(10) === +c[10];
-}
+const cidCod = cidCodigo;
+export { cpfValido };
 
 async function parametros(db: Db) {
   const rows = await db.query<{ chave: string; valor: string }>(`SELECT chave, valor FROM parametro`);
@@ -70,6 +62,7 @@ export async function login(db: Db, login: unknown, senha: unknown, ip?: string 
 /** Dados da sessão para o front montar menu e botões (o backend confere de novo em cada ação). */
 export const sessao = (u: Usuario) => ({
   nome: u.nome, perfil: u.papel, papel: u.papel, papelNome: u.papelNome, permissoes: u.permissoes, unidadeId: u.unidadeId,
+  inatividadeMin: u.inatividadeMin ?? 15,
 });
 
 // ---------- Cadastros ----------
@@ -335,7 +328,7 @@ export async function consultarAuditoria(db: Db, u: Usuario, f: Record<string, s
      FROM auditoria a ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''}
      ORDER BY a.em DESC, a.id DESC LIMIT ${size} OFFSET ${(page - 1) * size}`, args);
   const total = rows[0]?._total ?? 0;
-  rows.forEach((r) => delete r._total);
+  rows.forEach((r) => { delete r._total; r.antes = json(r.antes); r.depois = json(r.depois); });
   return { items: rows, total, page, size };
 }
 
@@ -347,10 +340,17 @@ export async function lerParametros(db: Db, u: Usuario) {
 export async function salvarParametros(db: Db, u: Usuario, b: Row) {
   exigir(u, 'parametro.gerenciar');
   const antes = await parametros(db);
-  for (const k of ['alerta_analise_dias', 'alerta_pendencia_dias', 'alerta_regulador_dias']) {
+  // [chave, mínimo, máximo]
+  const LIMITES: [string, number, number][] = [
+    ['alerta_analise_dias', 1, 365], ['alerta_pendencia_dias', 1, 365], ['alerta_regulador_dias', 1, 365],
+    ['sessao_inatividade_min', 5, 240],   // segurança: sessão cai após N minutos sem uso
+    ['captura_validade_min', 5, 60],      // validade do QR code de foto pelo celular
+    ['anexo_max_mb', 1, 25],              // tamanho máximo de cada imagem
+  ];
+  for (const [k, min, max] of LIMITES) {
     if (b[k] === undefined) continue;
     const n = int(b[k]);
-    if (!n || n < 1) throw new HttpErr(400, `Valor inválido: ${k}`);
+    if (!n || n < min || n > max) throw new HttpErr(400, `Valor inválido para ${k}: use de ${min} a ${max}`);
     await db.query(`UPDATE parametro SET valor = $2 WHERE chave = $1`, [k, String(n)]);
   }
   if (b.corte_acervo !== undefined) {
@@ -369,8 +369,10 @@ export async function sigtap(db: Db, f: Row) {
   const args: unknown[] = [];
   const cond = [SEM_LABORATORIO];
   if (t) {
-    args.push(t);
-    cond.push(/^\d+$/.test(t) ? `s.codigo LIKE $1 || '%'` : `unaccent(s.nome) ILIKE '%' || unaccent($1) || '%'`);
+    // Código com ou sem pontuação ("0408040076", "04.08.04.007-6", "04 08 04"): busca pelo prefixo dos dígitos.
+    const codigo = /^[\d.\-\s]+$/.test(t) ? t.replace(/\D/g, '') : '';
+    args.push(codigo || t);
+    cond.push(codigo ? `s.codigo LIKE $1 || '%'` : `unaccent(s.nome) ILIKE '%' || unaccent($1) || '%'`);
   }
   if (f.grupo) { args.push(String(f.grupo)); cond.push(`s.grupo = $${args.length}`); }
   if (f.instrumento) { args.push(String(f.instrumento)); cond.push(`$${args.length} = ANY(s.instrumentos)`); }
@@ -679,6 +681,7 @@ export async function detalhe(db: Db, u: Usuario, id: string, segredo: string) {
   g.historico = historico;
   g.links = links;
   if (g.anexoUrl?.startsWith('anexo:')) g.anexoUrl = await urlAssinada(segredo, g.anexoUrl.slice(6));
+  g.anexos = await anexosDaGuia(db, id, segredo); // todas as imagens (upload + celular)
   await auditar(db, u, 'VISUALIZAR', 'guia', id, `Abriu a guia ${g.numero} (${g.pacienteNome})`);
   return g;
 }
@@ -700,32 +703,64 @@ function validarLinks(v: unknown): { url: string; descricao: string | null }[] {
   });
 }
 
-export async function criarGuia(db: Db, u: Usuario, body: Record<string, string>, anexo: Anexo | null) {
+/**
+ * Acha o paciente pelo CPF e/ou pelo CNS (o que vier) e atualiza, ou cadastra. Roda na transação da guia.
+ * - CPF e CNS de pacientes diferentes: 409 (não junta cadastros às cegas).
+ * - Paciente achado só pelo CNS ganha o CPF informado; o CNS informado substitui o anterior.
+ */
+async function resolverPaciente(tx: Db, p: { nome: string; cpf: string | null; cns: string | null; nascimento: string; telefone: string | null; nomeMae: string | null }) {
+  const [porCpf] = p.cpf ? await tx.query<{ id: string; cpf: string | null }>(`SELECT id, cpf FROM paciente WHERE cpf = $1 FOR UPDATE`, [p.cpf]) : [];
+  const [porCns] = p.cns ? await tx.query<{ id: string; cpf: string | null }>(`SELECT id, cpf FROM paciente WHERE cns = $1 FOR UPDATE`, [p.cns]) : [];
+  if (porCpf && porCns && porCpf.id !== porCns.id) throw new HttpErr(409, 'CPF e CNS informados pertencem a pacientes diferentes');
+  if (!porCpf && porCns && porCns.cpf && p.cpf && porCns.cpf !== p.cpf) throw new HttpErr(409, 'CNS já cadastrado para outro CPF');
+  const atual = porCpf ?? porCns;
+  try {
+    if (atual) {
+      const [r] = await tx.query<{ id: string }>(
+        `UPDATE paciente SET nome = $2, nascimento = $3, cpf = COALESCE(cpf, $4), cns = COALESCE($5, cns),
+           telefone = COALESCE($6, telefone), nome_mae = COALESCE($7, nome_mae)
+         WHERE id = $1 RETURNING id`, [atual.id, p.nome, p.nascimento, p.cpf, p.cns, p.telefone, p.nomeMae]);
+      return r;
+    }
+    const [r] = await tx.query<{ id: string }>(
+      `INSERT INTO paciente (nome, cpf, cns, nascimento, telefone, nome_mae) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [p.nome, p.cpf, p.cns, p.nascimento, p.telefone, p.nomeMae]);
+    return r;
+  } catch (e) {
+    if ((e as { code?: string }).code === '23505') throw new HttpErr(409, 'Paciente cadastrado ao mesmo tempo por outra pessoa; tente de novo');
+    throw e;
+  }
+}
+
+/**
+ * Cadastra a guia (entra na fila como AGUARDANDO_ANALISE). Com `rascunhoId`, confirma a revisão humana de uma guia
+ * lida pela IA: usa o anexo do rascunho e marca o rascunho como CONFIRMADO na mesma transação.
+ */
+export async function criarGuia(db: Db, u: Usuario, body: Record<string, string>, anexo: Anexo | null, opts: { rascunhoId?: string } = {}) {
   exigir(u, 'guia.cadastrar');
-  const cpf = so(body.cpf);
-  if (!cpfValido(cpf)) throw new HttpErr(400, 'CPF inválido');
+  // Paciente identificado pelo CPF OU pelo CNS (basta um; regra da Regulação de 16/12/2026).
+  const cpf = so(body.cpf) || null;
+  if (cpf && !cpfValido(cpf)) throw new HttpErr(400, 'CPF inválido');
   const cns = so(body.cns) || null;
+  if (!cpf && !cns) throw new HttpErr(400, 'Informe o CPF ou o CNS do paciente');
   if (cns && cns.length !== 15) throw new HttpErr(400, 'CNS deve ter 15 dígitos');
+  if (cns && !cnsValido(cns)) throw new HttpErr(400, 'CNS inválido (dígito verificador não confere)');
   for (const k of ['nome', 'nascimento', 'unidadeId', 'procedimentoId', 'dataSolicitacao']) {
     if (!String(body[k] ?? '').trim()) throw new HttpErr(400, `Campo obrigatório: ${k}`);
   }
   const procedimentoId = int(body.procedimentoId)!;
   const cid = body.cid ? cidCod(body.cid) : null;
   if (cid && !(await db.query(`SELECT 1 FROM cid WHERE codigo = $1`, [cid])).length) throw new HttpErr(400, 'CID não encontrado no SIGTAP');
-  const hoje = new Date().toISOString().slice(0, 10);
+  const hoje = hojeBrasil();
   const entradaInformada = String(body.dataEntrada ?? '').trim() || hoje;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entradaInformada) || entradaInformada > hoje) throw new HttpErr(400, 'Data de entrada inválida');
   const links = validarLinks(body.links);
   const { corte_acervo: corte } = await parametros(db);
 
   return db.tx(async (tx) => {
-    const [pac] = await tx.query(
-      `INSERT INTO paciente (nome, cpf, cns, nascimento, telefone, nome_mae) VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (cpf) DO UPDATE SET nome = EXCLUDED.nome, cns = COALESCE(EXCLUDED.cns, paciente.cns),
-         nascimento = EXCLUDED.nascimento, telefone = COALESCE(EXCLUDED.telefone, paciente.telefone),
-         nome_mae = COALESCE(EXCLUDED.nome_mae, paciente.nome_mae)
-       RETURNING id`,
-      [body.nome.trim(), cpf, cns, body.nascimento, txt(body.telefone), txt(body.nomeMae)]);
+    const pac = await resolverPaciente(tx, {
+      nome: body.nome.trim(), cpf, cns, nascimento: body.nascimento, telefone: txt(body.telefone), nomeMae: txt(body.nomeMae),
+    });
     // Duplicidade: mantém a data da PRIMEIRA entrada do paciente na fila deste procedimento (decisão da reunião).
     const [orig] = await tx.query(
       `SELECT id, to_char(data_entrada, 'YYYY-MM-DD') AS entrada FROM guia
@@ -733,11 +768,16 @@ export async function criarGuia(db: Db, u: Usuario, body: Record<string, string>
        ORDER BY data_entrada, criado_em LIMIT 1 FOR UPDATE`, [pac.id, procedimentoId]);
     const dataEntrada = orig && orig.entrada < entradaInformada ? orig.entrada : entradaInformada;
     let anexoUrl: string | null = null;
-    if (anexo) {
-      const ext = MIMES[anexo.mime];
-      if (!ext) throw new HttpErr(400, 'Anexo deve ser PNG, JPG, WEBP ou PDF');
-      const anexoId = `${crypto.randomUUID()}.${ext}`;
-      await tx.query(`INSERT INTO anexo (id, mime, dados) VALUES ($1, $2, $3)`, [anexoId, anexo.mime, anexo.dados]);
+    let anexoId: string | null = null;
+    if (opts.rascunhoId) {
+      const [r] = await tx.query(`SELECT anexo_id, status FROM guia_rascunho WHERE id = $1 FOR UPDATE`, [opts.rascunhoId]);
+      if (!r) throw new HttpErr(404, 'Rascunho não encontrado');
+      if (r.status === 'CONFIRMADO' || r.status === 'DESCARTADO') throw new HttpErr(409, `Rascunho já ${r.status.toLowerCase()}`);
+      anexoId = r.anexo_id as string;
+    } else if (anexo) {
+      anexoId = await gravarArquivo(tx, anexo, null); // valida formato/tamanho e grava em partes
+    }
+    if (anexoId) {
       anexoUrl = `anexo:${anexoId}`;
     }
     const [g] = await tx.query(
@@ -750,10 +790,22 @@ export async function criarGuia(db: Db, u: Usuario, body: Record<string, string>
       [pac.id, int(body.unidadeId), procedimentoId, int(body.prestadorId) ?? null, cid, body.dataSolicitacao, dataEntrada,
         corte ?? '2026-12-01', orig?.id ?? null, txt(body.medico), txt(body.caixa), anexoUrl]);
     for (const l of links) await tx.query(`INSERT INTO guia_link (guia_id, url, descricao) VALUES ($1, $2, $3)`, [g.id, l.url, l.descricao]);
+    if (anexoId) {
+      await tx.query(`INSERT INTO guia_anexo (guia_id, anexo_id, descricao, origem, usuario) VALUES ($1, $2, $3, 'UPLOAD', $4)`,
+        [g.id, anexoId, opts.rascunhoId ? 'Guia lida por IA' : 'Guia digitalizada', u.nome]);
+    }
+    // Fotos tiradas pelo celular (QR code) durante o cadastro entram na guia nova.
+    const fotosCelular = body.capturaId ? await vincularCaptura(tx, u, body.capturaId, g.id) : 0;
+    const origemTxt = opts.rascunhoId ? 'Guia lida por IA e conferida' : 'Guia digitalizada';
     await tx.query(`INSERT INTO guia_historico (guia_id, status, usuario, observacao) VALUES ($1, 'AGUARDANDO_ANALISE', $2, $3)`,
-      [g.id, u.nome, orig ? `Guia digitalizada (duplicidade: mantida a entrada de ${dataEntrada})` : 'Guia digitalizada']);
-    await auditar(tx, u, 'CRIAR', 'guia', g.id, `Digitalizou guia de ${body.nome.trim()}${orig ? ' (duplicidade)' : ''}`, undefined,
-      { pacienteId: pac.id, procedimentoId, unidadeId: int(body.unidadeId), cid, dataEntrada, links: links.length, anexo: !!anexo });
+      [g.id, u.nome, orig ? `${origemTxt} (duplicidade: mantida a entrada de ${dataEntrada})` : origemTxt]);
+    if (opts.rascunhoId) {
+      await tx.query(`UPDATE guia_rascunho SET status = 'CONFIRMADO', guia_id = $2, confirmado_por = $3, confirmado_em = now()
+        WHERE id = $1`, [opts.rascunhoId, g.id, u.sub]);
+    }
+    await auditar(tx, u, 'CRIAR', 'guia', g.id, `${opts.rascunhoId ? 'Conferiu e cadastrou' : 'Digitalizou'} guia de ${body.nome.trim()}${orig ? ' (duplicidade)' : ''}`, undefined,
+      { pacienteId: pac.id, procedimentoId, unidadeId: int(body.unidadeId), cid, dataEntrada, links: links.length, anexo: !!anexoId,
+        rascunhoId: opts.rascunhoId ?? null, fotosCelular });
     return { id: g.id as string, duplicada: !!orig, dataEntrada: g.dataEntrada as string };
   });
 }
@@ -985,7 +1037,7 @@ export async function lerAnexo(db: Db, segredo: string, assinatura: string, anex
   if (!exp || !sig || Number(exp) < Date.now() / 1000 || sig !== (await hmac(segredo, `${exp}/${anexoId}`))) {
     throw new HttpErr(403, 'Link expirado');
   }
-  const [a] = await db.query<{ mime: string; dados: Uint8Array }>(`SELECT mime, dados FROM anexo WHERE id = $1`, [anexoId]);
+  const a = await lerConteudo(db, anexoId); // remonta arquivos gravados em partes
   if (!a) throw new HttpErr(404, 'Anexo não encontrado');
   return a;
 }

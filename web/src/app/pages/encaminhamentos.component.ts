@@ -2,19 +2,25 @@ import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/cor
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, AuthService, GuiaResumo, Meta, Page, STATUS, STATUS_LABEL } from '../core/api';
+import { DataBrDirective } from '../core/data-br.directive';
 import { IconComponent } from '../core/icon.component';
 import { GuiasTabelaComponent } from './guias-tabela.component';
 
 @Component({
   selector: 'app-encaminhamentos',
   standalone: true,
-  imports: [FormsModule, RouterLink, IconComponent, GuiasTabelaComponent],
+  imports: [FormsModule, DataBrDirective, RouterLink, IconComponent, GuiasTabelaComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
   <div class="page">
     <header class="page-head">
       <div><span class="eyebrow">Entrada</span><h1>Encaminhamentos recebidos</h1><p>Guias digitalizadas, mais recentes primeiro.</p></div>
-      @if (podeCriar) { <a class="btn" routerLink="/encaminhamentos/nova"><app-icon name="plus" [size]="18" /> Digitalizar nova guia</a> }
+      @if (podeCriar) {
+        <div class="botoes">
+          <a class="btn outline" routerLink="/encaminhamentos/lote"><app-icon name="download" [size]="18" /> Leitura em lote (IA)</a>
+          <a class="btn" routerLink="/encaminhamentos/nova"><app-icon name="plus" [size]="18" /> Digitalizar nova guia</a>
+        </div>
+      }
     </header>
     <section class="card">
       <div class="form-grid f">
@@ -35,14 +41,14 @@ import { GuiasTabelaComponent } from './guias-tabela.component';
             @for (s of statusL; track s) { <option [value]="s">{{ st[s] }}</option> }
           </select>
         </label>
-        <label class="field">De <input type="date" [(ngModel)]="de" (ngModelChange)="ir(1)" /></label>
-        <label class="field">Até <input type="date" [(ngModel)]="ate" (ngModelChange)="ir(1)" /></label>
+        <label class="field">De <input dataBr [(ngModel)]="de" (ngModelChange)="ir(1)" /></label>
+        <label class="field">Até <input dataBr [(ngModel)]="ate" (ngModelChange)="ir(1)" /></label>
         <label class="field">Caixa física <input [(ngModel)]="caixa" (ngModelChange)="ir(1)" placeholder="ex.: CX-012" /></label>
       </div>
       <app-guias-tabela chave="encaminhamentos" [page]="page()" legenda="Encaminhamentos recebidos" (pagina)="ir($event)" />
     </section>
   </div>`,
-  styles: ['.f{margin-bottom:var(--s4)}'],
+  styles: ['.f{margin-bottom:var(--s4)}', '.botoes{display:flex;gap:var(--s3);flex-wrap:wrap}'],
 })
 export class EncaminhamentosComponent {
   private api = inject(Api);

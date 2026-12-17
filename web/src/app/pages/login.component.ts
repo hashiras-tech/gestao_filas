@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { AuthService } from '../core/api';
 
 @Component({
@@ -18,6 +18,7 @@ import { AuthService } from '../core/api';
       <span class="eyebrow">Prefeitura de Ribeirão das Neves · SMS</span>
       <h1 id="t-login">Gestão SUS</h1>
       <p class="muted">Painel de Regulação da Atenção Especializada</p>
+      @if (aviso()) { <p class="aviso-sessao" role="status">{{ aviso() }}</p> }
       <label class="field">Usuário
         <input name="login" [(ngModel)]="login" autocomplete="username" required [attr.aria-invalid]="!!erro()" aria-describedby="erro-login" />
       </label>
@@ -42,6 +43,7 @@ import { AuthService } from '../core/api';
   h1 { font-size: 2rem; } p { margin: 0; }
   .erro:empty { display: none; }
   .dica { font-size: .85rem; }
+  .aviso-sessao { padding: var(--s3) var(--s4); border-radius: var(--r); background: var(--warning-soft); color: var(--warning); font-weight: 700; }
   @media (max-width: 860px) { .wrap { grid-template-columns: 1fr; } .intro { padding-bottom: 0; } .big { font-size: 1.8rem; } }
   `],
 })
@@ -52,10 +54,16 @@ export class LoginComponent {
   senha = '';
   erro = signal('');
   carregando = signal(false);
+  private motivo = inject(ActivatedRoute).snapshot.queryParamMap.get('motivo');
+  aviso = signal(
+    this.motivo === 'inatividade' ? 'Sua sessão foi encerrada por inatividade. Entre novamente.'
+      : this.motivo === 'sessao' ? 'Sua sessão expirou. Entre novamente.' : '',
+  );
 
   entrar() {
     this.carregando.set(true);
     this.erro.set('');
+    this.aviso.set('');
     this.auth.login(this.login, this.senha).subscribe({
       next: () => this.router.navigate(['/dashboard']),
       error: () => { this.erro.set('Usuário ou senha inválidos.'); this.carregando.set(false); },

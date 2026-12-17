@@ -1,0 +1,14 @@
+# Opcional: liga o microsserviço MCP à rede do Open WebUI da DGX (projeto OCR), sem alterar aquele projeto.
+#   docker compose -f docker-compose.yml -f docker-compose.openwebui.yml up -d mcp
+# No Open WebUI, a URL do servidor MCP fica: http://gestao-fila-mcp:3200/mcp
+services:
+  mcp:
+    networks:
+      default: {}
+      openwebui:
+        aliases: [gestao-fila-mcp]
+
+networks:
+  openwebui:
+    external: true
+    name: ocr-dgx_default

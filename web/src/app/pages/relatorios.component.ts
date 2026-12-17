@@ -1,6 +1,6 @@
 import { Component, OnInit, inject, input, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Api, AuthService, GuiaResumo, INSTRUMENTOS, Meta, ORIGEM_LABEL, PRIORIDADES, Page, SEM_CLASSIFICACAO, STATUS, STATUS_LABEL, TIPO_LABEL, Tipo, baixar } from '../core/api';
+import { Api, AuthService, GuiaResumo, INSTRUMENTOS, Meta, ORIGEM_LABEL, PRIORIDADES, Page, SEM_CLASSIFICACAO, STATUS, STATUS_LABEL, TIPO_LABEL, Tipo, baixar, hojeLocal } from '../core/api';
 import { IconComponent } from '../core/icon.component';
 import { GuiasTabelaComponent } from './guias-tabela.component';
 
@@ -191,6 +191,6 @@ export class RelatoriosComponent implements OnInit {
   }
   ir(page: number) { this.api.guias({ ...this.params(), page, size: 25, ordem: 'fila' }).subscribe((p) => this.page.set(p)); }
   limpar() { this.f = filtrosVazios(); this.ir(1); }
-  exportar() { this.api.exportar({ ...this.params(), ordem: 'fila' }).subscribe((b) => baixar(b, `relatorio-fila-${new Date().toISOString().slice(0, 10)}.csv`)); }
+  exportar() { this.api.exportar({ ...this.params(), ordem: 'fila' }).subscribe((b) => baixar(b, `relatorio-fila-${hojeLocal()}.csv`)); }
   imprimir() { window.print(); }
 }

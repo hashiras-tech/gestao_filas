@@ -8,6 +8,7 @@ dist/
 # Segredos (nunca versionar)
 .env
 .env.*
+!.env.example
 .dev.vars
 *.pem
 
@@ -21,3 +22,10 @@ Reunião*.docx
 *.log
 .DS_Store
 Thumbs.db
+
+# Documentos reais de pacientes (LGPD): só locais, nunca no git
+images_ocr/
+extrator/gabarito*.json
+
+# Token de deploy da Cloudflare (local)
+.cloudflare-token

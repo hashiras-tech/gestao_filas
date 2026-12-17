@@ -1,0 +1,24 @@
+{
+  "name": "extrator",
+  "private": true,
+  "description": "Leitor de guias do SUS com Gemma local (DGX Spark): busca a fila no Supabase e grava o resultado para revisão humana",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "esbuild src/main.ts src/avaliar.ts src/ponte-http.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --external:sharp --external:postgres",
+    "start": "node dist/main.js",
+    "avaliar": "tsx src/avaliar.ts",
+    "test": "tsx --test src/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "postgres": "^3.4.5",
+    "sharp": "^0.34.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

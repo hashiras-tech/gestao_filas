@@ -1,0 +1,10 @@
+# Contexto do build = raiz do repositório. Só entram backend/ e db/migrations/
+# (images_ocr/ tem documentos reais de pacientes e nunca pode ir para uma imagem).
+*
+!backend/
+!db/migrations/
+backend/node_modules
+backend/dist
+backend/coverage
+backend/*.tsbuildinfo
+backend/.env*

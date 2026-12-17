@@ -17,7 +17,7 @@ O acesso é só da Secretaria Municipal de Saúde. A UBS tem um perfil de consul
 | Banco | PostgreSQL | Supabase (São Paulo, free) | RDS PostgreSQL |
 | Esquema | SQL versionado em `db/migrations/` | aplicado por script | aplicado no boot do NestJS |
 | SIGTAP | `api/scripts/sigtap-import.js` | carga por competência (DATASUS) | idem |
-| IA (OCR das guias) | servidor local da equipe | — | ligado à AWS por VPN |
+| IA (leitura das guias) | `extrator/` + Gemma 4 (Ollama) na DGX Spark | busca a fila no Supabase (conexão de saída); ver `docs/leitura-ia.md` | idem |
 
 ## Como as peças se ligam
 - O navegador acessa o front e chama `/api/*` com um token JWT. O token vale 8 horas e carrega o perfil e a unidade.

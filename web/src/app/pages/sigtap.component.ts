@@ -2,6 +2,7 @@ import { Component, ElementRef, inject, signal, viewChild } from '@angular/core'
 import { FormsModule } from '@angular/forms';
 import { Subject, debounceTime, switchMap } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { especialidadeCadastrada, especialidadePeloSigtap, tipoPeloSigtap } from '../core/especialidade-sigtap';
 import {
   Api, AuthService, ConferenciaSigtap, INSTRUMENTOS, Meta, Procedimento, Sigtap, SincronizacaoSigtap, TIPO_LABEL, Tipo, erroApi, fmt,
 } from '../core/api';
@@ -109,6 +110,7 @@ import {
         @if (add.especialidadeId === 'nova') {
           <label class="field">Nome da nova especialidade <input [(ngModel)]="add.novaEsp" /></label>
         }
+        @if (sugestaoEsp()) { <p class="muted span2 sug-esp" role="status">{{ sugestaoEsp() }}</p> }
       </div>
       <div class="acoes">
         <button class="btn" type="button" (click)="confirmar(s)" [disabled]="!add.especialidadeId || (add.especialidadeId === 'nova' && !add.novaEsp.trim())">Adicionar</button>
@@ -209,6 +211,8 @@ export class SigtapComponent {
   sync = signal<SincronizacaoSigtap | null>(null);
   sincronizando = signal(false);
   add = { nome: '', tipo: 'CONSULTA' as Tipo, especialidadeId: '', novaEsp: '' };
+  /** Explica de onde veio a especialidade sugerida. */
+  sugestaoEsp = signal('');
   private busca$ = new Subject<void>();
 
   constructor() {
@@ -258,7 +262,14 @@ export class SigtapComponent {
   esp(id: number) { return this.meta()?.especialidades.find((e) => e.id === id)?.nome ?? '—'; }
   escolher(s: Sigtap) {
     this.erro.set('');
-    this.add = { nome: s.nome, tipo: s.codigo.startsWith('04') ? 'CIRURGIA' : s.codigo.startsWith('02') ? 'EXAME' : s.codigo.startsWith('0301') ? 'CONSULTA' : 'OUTRO', especialidadeId: '', novaEsp: '' };
+    // Tipo pelo grupo e especialidade pelo subgrupo do SIGTAP (sugestões; quem cadastra confere).
+    const sugerida = especialidadePeloSigtap(s.codigo);
+    const existente = especialidadeCadastrada(this.meta()?.especialidades, sugerida);
+    this.add = {
+      nome: s.nome, tipo: tipoPeloSigtap(s.codigo),
+      especialidadeId: existente ? String(existente.id) : sugerida ? 'nova' : '', novaEsp: existente ? '' : sugerida ?? '',
+    };
+    this.sugestaoEsp.set(sugerida ? `Sugerida pelo SIGTAP: ${sugerida}${s.subgrupo ? ` (subgrupo ${s.codigo.slice(2, 4)} — ${s.subgrupo})` : ''}. Confira.` : '');
     this.novo.set(s);
   }
   confirmar(s: Sigtap) {

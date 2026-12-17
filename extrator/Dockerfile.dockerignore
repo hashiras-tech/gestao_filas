@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+images_ocr
+web
+worker
+db
+docs
+.git
+extrator/gabarito*.json

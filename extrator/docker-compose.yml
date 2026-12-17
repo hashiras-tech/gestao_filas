@@ -1,0 +1,39 @@
+# Leitor de guias na DGX Spark. Subir: docker compose up -d --build   (dentro de extrator/)
+services:
+  extrator:
+    build:
+      context: ..
+      dockerfile: extrator/Dockerfile
+    image: gestao-fila-extrator:local
+    env_file: .env
+    # host: alcança o Ollama (127.0.0.1:11434) e o vLLM (127.0.0.1:8000) que já rodam na DGX.
+    # Só faz conexões de SAÍDA (Supabase e modelos locais); não expõe porta.
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  # Leitura da FOTO DO CELULAR (contrato HTTP, modo pull, docs/ia-contrato.md) com o mesmo Gemma e validações.
+  # Busca os pedidos no Worker (SISTEMA_URL) com o IA_TOKEN; o catálogo vem do Supabase pela role app_extrator.
+  # Subir só ela:  docker compose up -d --build --no-deps ia-ponte
+  ia-ponte:
+    build:
+      context: ..
+      dockerfile: extrator/Dockerfile
+    image: gestao-fila-extrator:ponte
+    command: ["node", "dist/ponte-http.js"]
+    env_file: [.env, .env.ponte]
+    environment:
+      RESERVA_MODELO: ""   # a ponte usa só o Gemma (o modelo reserva fica para o lote)
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
